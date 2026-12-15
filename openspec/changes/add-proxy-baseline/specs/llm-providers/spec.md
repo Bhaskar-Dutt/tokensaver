@@ -1,0 +1,70 @@
+# Spec Delta: llm-providers
+
+## Purpose
+
+One interface for every LLM backend, so the gateway, router and cache never depend on a specific vendor. Ollama is
+the default adapter; paid adapters exist only behind the zero-spend guard.
+
+## ADDED Requirements
+
+### Requirement: Provider interface
+Every provider SHALL implement one interface with `chat` (one request, one completion), `stream` (an async iterator
+of completion chunks) and `count_tokens` (an estimate for a list of messages). The gateway MUST use only this
+interface, choosing the adapter by the `PROVIDER` setting.
+
+#### Scenario: Ollama provider is selected by the PROVIDER setting
+- **GIVEN** `PROVIDER=ollama`
+- **WHEN** the gateway app starts
+- **THEN** the provider it uses is the Ollama adapter
+
+### Requirement: Ollama adapter
+The Ollama adapter SHALL call Ollama's OpenAI-compatible API at `OLLAMA_BASE_URL` through the `openai` SDK, with the
+SDK's own retries turned off, so each `chat` or `stream` call makes exactly one upstream request. It MUST convert
+SDK failures into provider errors: timeout, model loading, bad request, and other upstream errors.
+
+#### Scenario: Ollama adapter sends chat to OLLAMA_BASE_URL
+- **GIVEN** `OLLAMA_BASE_URL=http://ollama.test/v1` and an upstream mock that answers with a completion
+- **WHEN** the adapter's `chat` is called with model `llama3.2:3b`
+- **THEN** exactly one `POST http://ollama.test/v1/chat/completions` is made with that model
+- **AND** the adapter returns the completion with its `usage`
+
+#### Scenario: Ollama adapter streams chunks with usage
+- **GIVEN** an upstream mock that streams two chunks and a final usage chunk
+- **WHEN** the adapter's `stream` is called
+- **THEN** it yields the two content chunks in order and then the usage chunk
+- **AND** the upstream request asked for `stream_options.include_usage`
+
+#### Scenario: Ollama adapter maps upstream 503 to model loading
+- **GIVEN** an upstream mock that answers HTTP 503
+- **WHEN** the adapter's `chat` is called
+- **THEN** it raises the model-loading provider error after exactly one upstream request
+
+#### Scenario: Ollama adapter maps a slow upstream to a provider timeout
+- **GIVEN** an upstream mock that does not answer before the adapter's timeout
+- **WHEN** the adapter's `chat` is called
+- **THEN** it raises the timeout provider error
+
+### Requirement: Pre-call token estimate
+`count_tokens` SHALL return ceil(ceil(C / 3.5) × 1.2), where C is the total number of characters across all
+message contents. This estimate is for budget reservations only, never for projected cost.
+
+#### Scenario: Token estimate uses characters over 3.5 plus 20 percent
+- **GIVEN** messages whose contents total 350 characters
+- **WHEN** `count_tokens` is called
+- **THEN** it returns 120
+
+### Requirement: Paid providers refuse while spending is disabled
+A paid provider adapter MUST refuse to be created, and MUST refuse every call, while `MAX_SPEND_USD` is 0. It MUST
+NOT open a network connection when refusing.
+
+#### Scenario: Paid provider refuses to start at zero spend
+- **GIVEN** `PROVIDER=claude` and `MAX_SPEND_USD=0`
+- **WHEN** the gateway app starts
+- **THEN** startup fails with a "paid providers are disabled while MAX_SPEND_USD=0" error
+- **AND** no network connection is opened
+
+#### Scenario: Paid provider refuses calls at zero spend
+- **GIVEN** a Claude adapter instance and `MAX_SPEND_USD=0`
+- **WHEN** its `chat` or `stream` is called
+- **THEN** it raises the paid-provider-disabled error
+- **AND** no network connection is opened
