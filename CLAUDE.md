@@ -74,6 +74,19 @@ guardrails, reliability, evals, observability.
 - The final replay set (`data/processed/replay_test.parquet`) is never used by PR or nightly evals.
 - Report every headline number as mean and range over 3 runs, with judge-vs-human agreement.
 
+## Decisions
+- Datasets: Bitext customer support (`bitext/Bitext-customer-support-llm-chatbot-training-dataset`) is the main
+  source, plus `lmarena-ai/arena-human-preference-55k` and GLUE QQP. Bitext answers are also the source material
+  for the OKF knowledge bundle.
+- Token counting: no gated tokenizer. Before a call, estimate tokens as ceil(characters / 3.5) plus a 20% safety
+  margin, and use that estimate only for budget reservations. After the call, settle with the exact counts from
+  Ollama's `usage` field. Projected cost always uses the exact counts.
+- Live data: any query that needs one specific customer's order, payment, refund, invoice or account state (for
+  example tracking or cancelling an order, a refund status, a payment problem). General policy and how-to
+  questions are static. Confirm the exact intent list against Bitext's intent names in `add-live-data-bypass`.
+  A mock account service with seeded fake orders answers live queries; it is built in that change.
+- GitHub: create the remote repo only at `add-load-tests-ci` (`brew install gh`, `gh auth login`, `gh repo create`).
+
 ## Commands
 make up | make up-obs | make down | make run | make test | make lint | make okf-validate
 make eval-fast (PR suite) | make eval-nightly + Colab judging + make eval-import | make final-eval (once, at the end)
