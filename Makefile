@@ -1,4 +1,4 @@
-.PHONY: up up-obs down run test lint okf-validate eval-fast eval-nightly eval-import final-eval
+.PHONY: up up-obs down run db-migrate test test-ollama lint okf-validate eval-fast eval-nightly eval-import final-eval
 
 up:
 	docker compose up -d
@@ -12,8 +12,14 @@ down:
 run:
 	uv run uvicorn tokensaver.gateway.app:app --reload --port 8000
 
+db-migrate:
+	uv run alembic upgrade head
+
 test:
 	uv run pytest -q
+
+test-ollama:
+	uv run pytest -q -m ollama
 
 lint:
 	uv run ruff check . && uv run ruff format --check . && uv run mypy src

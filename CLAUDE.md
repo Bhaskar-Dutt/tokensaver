@@ -88,5 +88,5 @@ guardrails, reliability, evals, observability.
 - GitHub: create the remote repo only at `add-load-tests-ci` (`brew install gh`, `gh auth login`, `gh repo create`).
 
 ## Commands
-make up | make up-obs | make down | make run | make test | make lint | make okf-validate
+make up | make up-obs | make down | make db-migrate | make run | make test | make test-ollama | make lint | make okf-validate
 make eval-fast (PR suite) | make eval-nightly + Colab judging + make eval-import | make final-eval (once, at the end)
