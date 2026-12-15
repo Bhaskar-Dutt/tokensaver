@@ -35,3 +35,11 @@ dev = [
     "pytest-asyncio>=1.5.0",
     "ruff>=0.17.7",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+norecursedirs = ["tools", "data", "notebooks", ".venv", "openspec"]
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+extend-exclude = ["tools", "notebooks", ".claude"]

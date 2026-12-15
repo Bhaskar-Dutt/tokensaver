@@ -1,32 +1,47 @@
 schema: spec-driven
 
-# Project context (optional)
-# Add only constraints that should guide OpenSpec artifacts and workflows.
-# Include constraints an agent cannot infer by reading the code.
-# Keep general project documentation and discoverable codebase facts out.
-# Example:
-#   context: |
-#     Designs and tasks must cover Windows, macOS, and Linux
-#     Write all artifacts in Spanish
+# Project guidance for OpenSpec artifacts. CLAUDE.md holds the full project rules; this file keeps
+# only the ones that change how proposals, specs, designs and tasks are written and applied.
 
-# Per-artifact rules (optional)
-# Add custom rules for specific artifacts.
-# Example:
-#   rules:
-#     proposal:
-#       - Keep proposals under 500 words
-#       - Always state what is out of scope
-#     tasks:
-#       - Break tasks into chunks of max 2 hours
+context: |
+  Read CLAUDE.md before writing any artifact; its rules bind every change.
+  - Every feature is one OpenSpec change: propose -> human review -> apply -> test -> archive.
+    Keep a change to one or two working sessions; split anything larger into a follow-up change.
+  - Zero cost: no change may spend money. Any paid-provider path refuses while MAX_SPEND_USD=0.
+    Cost figures are "projected cost at Claude list prices" (config/prices.yaml).
+  - Unit tests and CI mock the provider; they never need Ollama, a GPU or the network.
+  - MacBook M2, 8 GB RAM: one Ollama model loaded at a time, no local LLM over 3B parameters,
+    no local fine-tuning. GPU work goes in a Colab notebook in notebooks/ with the same logic
+    kept as a script in scripts/.
+  - Tune only on validation data. Test splits and data/processed/replay_test.parquet are read
+    only by `make final-eval`.
+  - Secrets and model names come from settings (.env via pydantic-settings), never from code.
 
-# Per-operation guidance (optional)
-# Add advisory guidance for how apply and archive work should be conducted.
-# This is separate from artifact rules above.
-# Example:
-#   operations:
-#     apply:
-#       guidance:
-#         - Keep test summaries concise
-#     archive:
-#       guidance:
-#         - Summarize the archive outcome before finishing
+rules:
+  proposal:
+    - Name the dependencies on earlier planned changes (for example add-proxy-baseline).
+    - State what is out of scope.
+    - List every new env var, dependency and folder the change introduces.
+  specs:
+    - Every requirement uses SHALL or MUST; never should or may.
+    - Every requirement has at least one `#### Scenario:`, and every scenario uses `- **GIVEN**`, `- **WHEN**` and `- **THEN**` steps (`- **AND**` for extra steps).
+    - Every scenario is covered by at least one pytest test or eval. Name the pytest test after the scenario, `test_<scenario_name_in_snake_case>`; an eval case uses the same name as its id.
+  design:
+    - For any model, index or dataset the change loads, state its memory and latency cost on the 8 GB Mac and how it avoids loading both Ollama models at once.
+    - For each new dependency, name the alternative considered and why it lost.
+  tasks:
+    - Each task group that implements scenarios lists the scenario-named tests it adds.
+    - If the change touches knowledge/, a task runs `make okf-validate` and verifies it passes.
+    - |
+      End tasks.md with a final group named "Done" holding exactly these four tasks, in this order:
+      tests pass (`make test`), `make lint` passes, the evals for this change pass, docs updated
+      (README.md, CLAUDE.md and .env.example as relevant).
+
+operations:
+  apply:
+    guidance:
+      - Apply only a change whose proposal the human reviewer has approved.
+      - Write no feature code outside the tasks of the active change.
+  archive:
+    guidance:
+      - Archive only when every task, including the four Done tasks, is checked and `openspec validate <change> --strict` passes.

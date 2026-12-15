@@ -5,8 +5,10 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
-data/raw/
-data/llm_cache/
+data/raw/*
+!data/raw/.gitkeep
+data/llm_cache/*
+!data/llm_cache/.gitkeep
 models/*.bin
 models/*.safetensors
 tools/okf/

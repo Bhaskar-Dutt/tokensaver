@@ -19,7 +19,7 @@ lint:
 	uv run ruff check . && uv run ruff format --check . && uv run mypy src
 
 okf-validate:
-	uv run python tools/okf/skills/okf-generate/scripts/validate.py knowledge --strict
+	uv run python .claude/skills/okf-generate/scripts/validate.py knowledge --strict
 
 eval-fast:
 	uv run python -m tokensaver.evals.run --suite pr

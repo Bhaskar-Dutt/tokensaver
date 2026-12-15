@@ -22,7 +22,7 @@ guardrails, reliability, evals, observability.
 - Generation is slow on CPU/GPU-shared memory: cap MAX_OUTPUT_TOKENS (256) and keep replay sets small
   (1,000 queries). Long replays run overnight or in Colab.
 - Embeddings: BAAI/bge-small-en-v1.5 via sentence-transformers, device "mps" with CPU fallback, batch size 32 or less.
-- No local LLM inference larger than 1B parameters. No local fine-tuning of transformers.
+- No local LLM inference larger than 3B parameters. No local fine-tuning of transformers.
   GPU training goes in a Colab notebook in `notebooks/`; the trained artefact is saved to `models/`
   and the same training logic is kept as a script in `scripts/` for reproducibility.
 - Datasets: store as Parquet in `data/processed/`; never load a file over 500 MB fully into memory.
