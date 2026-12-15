@@ -1,6 +1,9 @@
-"""The gateway app. `make run` serves `tokensaver.gateway.app:app`."""
+"""The gateway app factory. `make run` starts it with `uvicorn --factory`.
 
-from collections.abc import AsyncIterator
+There is no module-level app, so importing this module needs no .env or environment.
+"""
+
+from collections.abc import AsyncIterator, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 
 import httpx
@@ -25,16 +28,18 @@ from tokensaver.tenants import PostgresTenantStore, TenantStore
 
 
 def create_app(
-    settings: Settings,
+    settings: Settings | None = None,
     provider: Provider | None = None,
     tenant_store: TenantStore | None = None,
-    health_checks: dict[str, HealthCheck] | None = None,
+    health_checks: Mapping[str, HealthCheck] | None = None,
 ) -> FastAPI:
     """Build the gateway. Anything not passed in is created when the app starts.
 
     Nothing connects at import or construction time: engines and clients connect lazily.
-    A paid provider with MAX_SPEND_USD=0 makes startup fail.
+    A paid provider with MAX_SPEND_USD=0 makes startup fail. Without `settings`, they are
+    read from the environment and `.env` now, when the factory runs, not at import.
     """
+    settings = settings if settings is not None else get_settings()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -88,6 +93,3 @@ def create_app(
         )
 
     return app
-
-
-app = create_app(get_settings())

@@ -1,7 +1,7 @@
 """Test doubles: a scripted provider, an in-memory tenant store, and OpenAI payload builders."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -23,6 +23,7 @@ from tokensaver.tenants import (
 )
 
 STALL_S = 3600.0  # "never answers": long enough that only a timeout ends it
+STREAM_USAGE = {"prompt_tokens": 7, "completion_tokens": 2, "total_tokens": 9}
 
 
 def make_settings(**overrides: Any) -> Settings:
@@ -123,6 +124,8 @@ class FakeProvider(Provider):
     def __init__(self, *script: Step) -> None:
         self._script: list[Step] = list(script) or [Reply()]
         self.calls: list[ChatCompletionRequest] = []
+        # One entry per stream() call: True once that stream's generator was closed.
+        self.streams_closed: list[bool] = []
 
     def _next(self, request: ChatCompletionRequest) -> Reply:
         self.calls.append(request.model_copy(deep=True))
@@ -144,20 +147,32 @@ class FakeProvider(Provider):
         self, request: ChatCompletionRequest
     ) -> AsyncIterator[ChatCompletionChunk]:
         step = self._next(request)
-        await asyncio.sleep(step.delay_s)
-        pieces = step.chunks if step.chunks is not None else [step.content]
-        model = request.model or "fake"
-        for i, piece in enumerate(pieces):
-            if step.stall_after is not None and i >= step.stall_after:
-                await asyncio.sleep(STALL_S)
-            last = i == len(pieces) - 1
-            yield ChatCompletionChunk.model_validate(
-                chunk_dict(
-                    piece, model, first=i == 0, finish_reason="stop" if last else None
+        index = len(self.streams_closed)
+        self.streams_closed.append(False)
+        try:
+            await asyncio.sleep(step.delay_s)
+            pieces = step.chunks if step.chunks is not None else [step.content]
+            model = request.model or "fake"
+            for i, piece in enumerate(pieces):
+                if step.stall_after is not None and i >= step.stall_after:
+                    await asyncio.sleep(STALL_S)
+                last = i == len(pieces) - 1
+                yield ChatCompletionChunk.model_validate(
+                    chunk_dict(
+                        piece,
+                        model,
+                        first=i == 0,
+                        finish_reason="stop" if last else None,
+                    )
                 )
+            if step.stall_after is not None and step.stall_after >= len(pieces):
+                await asyncio.sleep(STALL_S)
+            # Like Ollama with include_usage: a final chunk with no choices, only usage.
+            yield ChatCompletionChunk.model_validate(
+                chunk_dict(None, model, usage=STREAM_USAGE)
             )
-        if step.stall_after is not None and step.stall_after >= len(pieces):
-            await asyncio.sleep(STALL_S)
+        finally:
+            self.streams_closed[index] = True
 
 
 # --- Tenants -----------------------------------------------------------------------------
@@ -209,7 +224,7 @@ class Gateway:
 async def running_gateway(
     provider: FakeProvider | None = None,
     settings: Settings | None = None,
-    health_checks: dict[str, HealthCheck] | None = None,
+    health_checks: Mapping[str, HealthCheck] | None = None,
 ) -> AsyncIterator[Gateway]:
     """The app with a fake provider and tenant store, lifespan started, in-process client."""
     provider = provider or FakeProvider()

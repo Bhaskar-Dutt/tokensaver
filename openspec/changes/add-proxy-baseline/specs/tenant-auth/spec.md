@@ -8,7 +8,7 @@ account and budget per tenant. Keys are never stored in plain text.
 ## ADDED Requirements
 
 ### Requirement: Bearer API key authentication
-Every `/v1/*` request MUST carry `Authorization: Bearer <api key>` matching an active (not revoked) tenant key.
+Every request to `POST /v1/chat/completions` MUST carry `Authorization: Bearer <api key>` matching an active (not revoked) tenant key.
 Otherwise the gateway MUST return 401 with error type `invalid_request_error` and code `invalid_api_key`, and MUST
 NOT call the provider.
 

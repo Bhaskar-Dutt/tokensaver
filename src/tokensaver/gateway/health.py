@@ -57,7 +57,7 @@ async def run_checks(
         except TimeoutError:
             return "error: timeout"
         except Exception as exc:  # noqa: BLE001 - report every failure, never raise
-            return f"error: {exc or type(exc).__name__}"
+            return f"error: {str(exc) or type(exc).__name__}"
         return "ok"
 
     results = await asyncio.gather(*(one(check) for check in checks.values()))

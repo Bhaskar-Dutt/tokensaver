@@ -93,3 +93,14 @@ async def test_slow_dependency_is_reported_as_a_timeout() -> None:
     assert elapsed < 2
     assert response.status_code == 503
     assert response.json()["checks"]["postgres"] == "error: timeout"
+
+
+async def test_health_error_without_a_message_reports_its_type() -> None:
+    async def fails_silently() -> None:
+        raise ConnectionError()  # str() is ""
+
+    checks = {"redis": fails_silently, "postgres": ok, "ollama": ok}
+    async with running_gateway(health_checks=checks) as gw:
+        response = await gw.client.get("/healthz")
+
+    assert response.json()["checks"]["redis"] == "error: ConnectionError"

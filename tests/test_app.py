@@ -1,5 +1,10 @@
 """Startup scenarios from specs/llm-providers."""
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
 from tests.fakes import InMemoryTenantStore, make_settings
@@ -41,3 +46,17 @@ async def test_startup_opens_no_connections() -> None:
 
     async with app.router.lifespan_context(app):
         assert isinstance(app.state.services, Services)
+
+
+def test_importing_the_gateway_needs_no_env(tmp_path: Path) -> None:
+    # An empty environment and a working directory without .env: import must still work.
+    result = subprocess.run(
+        [sys.executable, "-c", "import tokensaver.gateway.app"],
+        cwd=tmp_path,
+        env={"PATH": os.environ.get("PATH", "")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr

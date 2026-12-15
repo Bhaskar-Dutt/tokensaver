@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
+from starlette.datastructures import State
 
 from tokensaver.gateway.auth import require_tenant
 from tokensaver.gateway.errors import from_provider_error, timeout_error
@@ -34,9 +35,22 @@ async def chat_completions(
     services = get_services(request)
     upstream = prepare(body, services.settings)
     if upstream.stream:
-        return await stream_response(services.provider, upstream, services.settings)
+        return await stream_response(
+            services.provider,
+            upstream,
+            services.settings,
+            state=request.state,
+            forward_usage=wants_usage(body),
+        )
     completion = await complete(services.provider, upstream, services.settings)
+    request.state.usage = completion.usage
     return JSONResponse(completion.model_dump(mode="json", exclude_unset=True))
+
+
+def wants_usage(body: ChatCompletionRequest) -> bool:
+    """Did the client ask for the stream's usage chunk (`stream_options.include_usage`)?"""
+    options = (body.model_extra or {}).get("stream_options")
+    return isinstance(options, dict) and options.get("include_usage") is True
 
 
 def prepare(body: ChatCompletionRequest, settings: Settings) -> ChatCompletionRequest:
@@ -74,13 +88,18 @@ async def complete(
 
 
 async def stream_response(
-    provider: Provider, request: ChatCompletionRequest, settings: Settings
+    provider: Provider,
+    request: ChatCompletionRequest,
+    settings: Settings,
+    *,
+    state: State,
+    forward_usage: bool,
 ) -> StreamingResponse:
     """Wait for the first chunk before answering, so early failures keep a real status."""
     deadline = asyncio.get_running_loop().time() + settings.request_timeout_s
     first, rest = await _first_chunk(provider, request, settings, deadline)
     return StreamingResponse(
-        _sse(first, rest, deadline),
+        _sse(first, rest, deadline, state=state, forward_usage=forward_usage),
         media_type="text/event-stream",
         headers=SSE_HEADERS,
     )
@@ -122,18 +141,34 @@ async def _sse(
     first: ChatCompletionChunk | None,
     rest: AsyncIterator[ChatCompletionChunk],
     deadline: float,
+    *,
+    state: State,
+    forward_usage: bool,
 ) -> AsyncIterator[str]:
-    """SSE body. After the first byte a failure can only be reported as a final event."""
+    """SSE body. After the first byte a failure can only be reported as a final event.
+
+    A usage-only chunk (no choices) is always recorded on `state.usage`, but reaches the
+    client only if it asked for it, as OpenAI does: unasked, it breaks `chunk.choices[0]`.
+    """
+
+    def relay(chunk: ChatCompletionChunk) -> str | None:
+        if chunk.usage is not None:
+            state.usage = chunk.usage
+        if not chunk.choices and not forward_usage:
+            return None
+        return _event(chunk)
+
     try:
-        if first is not None:
-            yield _event(first)
+        if first is not None and (event := relay(first)) is not None:
+            yield event
         while True:
             try:
                 async with asyncio.timeout_at(deadline):
                     chunk = await anext(rest)
             except StopAsyncIteration:
                 break
-            yield _event(chunk)
+            if (event := relay(chunk)) is not None:
+                yield event
         yield "data: [DONE]\n\n"
     except TimeoutError:
         yield timeout_error().sse_event()

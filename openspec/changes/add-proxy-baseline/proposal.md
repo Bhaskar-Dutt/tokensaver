@@ -9,8 +9,9 @@ quality results are measured against.
 
 ## What Changes
 
-- New FastAPI app `tokensaver.gateway.app:app` (the target `make run` already expects) with an OpenAI-compatible
-  `POST /v1/chat/completions`, non-streaming and streaming (Server-Sent Events). Every request goes to
+- New FastAPI app factory `tokensaver.gateway.app:create_app` (`make run` starts it with `uvicorn --factory`) with an
+  OpenAI-compatible `POST /v1/chat/completions`, non-streaming and streaming (Server-Sent Events). As with OpenAI, a
+  stream's usage-only chunk reaches the client only when it sets `stream_options.include_usage`. Every request goes to
   `LARGE_MODEL`, whatever `model` the client sends.
 - `max_tokens` is capped at `MAX_OUTPUT_TOKENS` (256), as CLAUDE.md requires.
 - Upstream failures come back as OpenAI-style error bodies (`{"error": {"message", "type", "param", "code"}}`).
@@ -63,7 +64,8 @@ None. `openspec/specs/` is empty.
   - `HEALTHZ_TIMEOUT_S=2`
 - **Existing env vars now read:** `DATABASE_URL`, `REDIS_URL`, `PROVIDER`, `OLLAMA_BASE_URL`, `LARGE_MODEL`,
   `MAX_OUTPUT_TOKENS`, `MAX_SPEND_USD`.
-- **Makefile:** new `db-migrate` and `test-ollama` targets.
+- **Makefile:** new `db-migrate` and `test-ollama` targets; `run` uses `uvicorn --factory`; `lint` type-checks
+  `tests` as well as `src`.
 - **pyproject.toml:** `db` and `ollama` pytest markers, plus `addopts = "-m 'not ollama'"`.
 - **`make test` now needs `make up`:** the `db` tests use the real PostgreSQL. They fail with a "run `make up`"
   message, not a silent skip, when it is down.

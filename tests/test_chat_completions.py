@@ -1,6 +1,8 @@
 """Scenarios from specs/chat-completions-api and specs/tenant-auth, run in-process."""
 
+import asyncio
 import json
+from collections.abc import MutableMapping
 from typing import Any
 
 from fastapi import Request, Response
@@ -241,3 +243,108 @@ async def test_streaming_failure_before_the_first_chunk_keeps_its_status() -> No
 
     assert response.status_code == 502
     assert response.json()["error"]["code"] == "upstream_500"
+
+
+# --- usage chunks (verify finding W1) ------------------------------------------------------
+
+
+async def test_usage_chunk_is_withheld_when_the_client_did_not_ask_for_it() -> None:
+    seen: dict[str, Any] = {}
+    provider = FakeProvider(Reply(chunks=["Hel", "lo"]))  # ends with a usage-only chunk
+    async with running_gateway(provider) as gw:
+
+        @gw.app.middleware("http")
+        async def capture(
+            request: Request, call_next: RequestResponseEndpoint
+        ) -> Response:
+            seen["state"] = request.state
+            return await call_next(request)
+
+        response = await gw.client.post(
+            URL, json={**HI, "stream": True}, headers=gw.auth()
+        )
+
+    events = sse_events(response.text)
+    assert events[-1] == "[DONE]"
+    assert all(json.loads(e)["choices"] for e in events[:-1])
+    usage = seen["state"].usage
+    assert (usage.prompt_tokens, usage.completion_tokens) == (7, 2)
+
+
+async def test_usage_chunk_is_forwarded_when_the_client_asks_for_it() -> None:
+    provider = FakeProvider(Reply(chunks=["Hel", "lo"]))
+    body = {**HI, "stream": True, "stream_options": {"include_usage": True}}
+    async with running_gateway(provider) as gw:
+        response = await gw.client.post(URL, json=body, headers=gw.auth())
+
+    events = sse_events(response.text)
+    assert events[-1] == "[DONE]"
+    usage_chunk = json.loads(events[-2])
+    assert usage_chunk["choices"] == []
+    assert usage_chunk["usage"]["prompt_tokens"] == 7
+    assert usage_chunk["usage"]["completion_tokens"] == 2
+
+
+async def test_non_streaming_usage_is_recorded() -> None:
+    seen: dict[str, Any] = {}
+    async with running_gateway() as gw:
+
+        @gw.app.middleware("http")
+        async def capture(
+            request: Request, call_next: RequestResponseEndpoint
+        ) -> Response:
+            seen["state"] = request.state
+            return await call_next(request)
+
+        await gw.client.post(URL, json=HI, headers=gw.auth())
+
+    assert seen["state"].usage.total_tokens == 10
+
+
+# --- client disconnect (verify finding S3) -------------------------------------------------
+
+
+async def test_cancelled_stream_closes_the_provider_stream() -> None:
+    # httpx's ASGITransport buffers whole responses, so drive the ASGI app directly.
+    provider = FakeProvider(Reply(chunks=["Hel", "lo"], stall_after=1))
+    async with running_gateway(provider) as gw:
+        inbox: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        body = json.dumps({**HI, "stream": True}).encode()
+        await inbox.put({"type": "http.request", "body": body, "more_body": False})
+        first_body = asyncio.Event()
+
+        async def receive() -> dict[str, Any]:
+            return await inbox.get()
+
+        async def send(message: MutableMapping[str, Any]) -> None:
+            if message["type"] == "http.response.body" and message.get("body"):
+                first_body.set()
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": URL,
+            "raw_path": URL.encode(),
+            "query_string": b"",
+            "root_path": "",
+            "headers": [
+                (b"host", b"gw"),
+                (b"content-type", b"application/json"),
+                (b"authorization", f"Bearer {gw.key}".encode()),
+            ],
+            "client": ("127.0.0.1", 50000),
+            "server": ("gw", 80),
+        }
+        app_task = asyncio.create_task(gw.app(scope, receive, send))
+        await asyncio.wait_for(
+            first_body.wait(), timeout=5
+        )  # "Hel" arrived, then it stalls
+        assert provider.streams_closed == [False]
+
+        await inbox.put({"type": "http.disconnect"})  # the client goes away
+        await asyncio.wait_for(app_task, timeout=5)
+
+    assert provider.streams_closed == [True]

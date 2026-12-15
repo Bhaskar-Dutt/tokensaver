@@ -35,9 +35,11 @@ See proposal.md for why. The relevant current state, checked while planning:
 ## Decisions
 
 ### 1. App factory with injected dependencies
-`create_app(settings, provider=None, tenant_store=None, health_checks=None) -> FastAPI` builds any dependency not
-passed in, inside the app's lifespan (so importing the module opens no connections). `tokensaver.gateway.app:app =
-create_app(get_settings())` serves `make run`. Tests pass fakes. *Alternative:* FastAPI `dependency_overrides`
+`create_app(settings=None, provider=None, tenant_store=None, health_checks=None) -> FastAPI` builds any dependency
+not passed in, inside the app's lifespan (so importing the module opens no connections). With no `settings` it calls
+`get_settings()` at call time. There is no module-level `app`: `make run` starts
+`uvicorn --factory tokensaver.gateway.app:create_app`, so importing the module needs no `.env` or environment
+variables (a module-level app made every test import fail without `.env`; found by verify). Tests pass fakes. *Alternative:* FastAPI `dependency_overrides`
 only. *Lost because* overrides cannot replace lifespan-created resources such as the provider or the engine.
 
 ### 2. Provider interface: openai types for responses, our own model for requests
@@ -87,6 +89,12 @@ For `stream: true`, the gateway pulls the first chunk from the provider, with th
 before it builds the `StreamingResponse`. Failures before the first chunk therefore still get a real status code
 (503, 504, 502) and a JSON error body. After the first chunk, a failure becomes a final `data: {"error": ...}`
 event with no `[DONE]`, which is what OpenAI clients raise on.
+
+**Usage chunks.** The adapter always asks Ollama for a final usage-only chunk (decision 3). The gateway records its
+counts on `request.state.usage` (non-streaming responses record `completion.usage` the same way) for
+`add-cost-accounting`. It forwards the chunk itself only when the client sent `stream_options.include_usage: true`,
+as OpenAI does. Forwarding it unasked broke the common client loop `chunk.choices[0]` with an `IndexError` (found
+by verify against the real model).
 
 Chunks are written as `data: {chunk.model_dump_json(exclude_unset=True)}\n\n`. `exclude_unset` keeps exactly what
 upstream sent, including `finish_reason: null`. If the client disconnects, the upstream iterator is closed in a
@@ -153,10 +161,14 @@ Auth is a FastAPI dependency that hashes the bearer token and calls `TenantStore
   - Ollama: `httpx` `GET {OLLAMA_BASE_URL}/models`, checking that `LARGE_MODEL` is listed.
 - `/v1/models` lists pulled models without loading one, so polling `/healthz` costs no model memory.
 - The checks are a `dict[str, Callable[[], Awaitable[None]]]` that tests can replace.
+- A failed check reports `error: <message>`, falling back to the exception's class name when the message is empty
+  (`str(exc) or type(exc).__name__`).
 
 ### 12. Tests
 - `tests/fakes.py` holds:
-  - `FakeProvider`: scripted replies, chunks, errors and delays, and it records its calls.
+  - `FakeProvider`: scripted replies, chunks, errors and delays, and it records its calls. Like Ollama, its streams
+    end with a usage-only chunk, so tests see what real clients see. It also records whether each stream was
+    closed.
   - `InMemoryTenantStore`.
 - App-level tests use `httpx.AsyncClient(transport=httpx.ASGITransport(app))`.
 - The acceptance test starts uvicorn in a background thread on `127.0.0.1:<free port>`. The official client is
@@ -164,6 +176,8 @@ Auth is a FastAPI dependency that hashes the bearer token and calls `TenantStore
 - `db` tests create a `tokensaver_test` database, migrate it with Alembic, and drop it at session end. They fail
   with "PostgreSQL not reachable: run `make up`" instead of skipping.
 - `ollama` tests are deselected by `addopts = "-m 'not ollama'"`; `make test-ollama` runs `pytest -m ollama`.
+- A test cancels a stream mid-way and asserts that the provider's stream was closed (decision 5).
+- `make lint` runs mypy on `src` and `tests`.
 - Every test function is named after its scenario (`test_<scenario_in_snake_case>`).
 
 ### Memory and latency on the 8 GB Mac

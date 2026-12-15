@@ -59,6 +59,8 @@ How a chat request is handled:
   waits `MODEL_LOADING_RETRY_DELAY_S` and retries once, but only before any output has been sent.
 - **Streams:** a streaming response starts only once the first chunk exists, so early failures still get a real
   status code. A failure after that ends the stream with a final `data: {"error": ...}` event and no `[DONE]`.
+- **Usage in streams:** as with OpenAI, the final usage-only chunk (empty `choices`) is sent only when the request
+  sets `"stream_options": {"include_usage": true}`. The gateway always records usage itself.
 
 ## Errors
 

@@ -10,7 +10,7 @@ down:
 	docker compose --profile observability down
 
 run:
-	uv run uvicorn tokensaver.gateway.app:app --reload --port 8000
+	uv run uvicorn --factory tokensaver.gateway.app:create_app --reload --port 8000
 
 db-migrate:
 	uv run alembic upgrade head
@@ -22,7 +22,7 @@ test-ollama:
 	uv run pytest -q -m ollama
 
 lint:
-	uv run ruff check . && uv run ruff format --check . && uv run mypy src
+	uv run ruff check . && uv run ruff format --check . && uv run mypy src tests
 
 okf-validate:
 	uv run python .claude/skills/okf-generate/scripts/validate.py knowledge --strict

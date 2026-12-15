@@ -33,7 +33,8 @@ client sends, and the response `model` field MUST name the model that actually a
 ### Requirement: Streaming responses as Server-Sent Events
 When the request sets `"stream": true`, the gateway SHALL relay each provider chunk to the client as soon as it
 arrives, as a Server-Sent Event `data: <chat.completion.chunk JSON>`, with content type `text/event-stream`, and
-SHALL end the stream with `data: [DONE]`.
+SHALL end the stream with `data: [DONE]`. A usage-only chunk (empty `choices`) MUST be forwarded only when the
+request sets `stream_options.include_usage` to true, as OpenAI does; the gateway SHALL record the usage either way.
 
 #### Scenario: Streaming response is relayed as SSE chunks
 - **GIVEN** a tenant with an active API key and a provider that streams the chunks "Hel", "lo"
@@ -41,6 +42,18 @@ SHALL end the stream with `data: [DONE]`.
 - **THEN** the response has content type `text/event-stream`
 - **AND** the body is two `data:` events carrying `chat.completion.chunk` objects with deltas "Hel" and "lo", in
   that order, followed by `data: [DONE]`
+
+#### Scenario: Usage chunk is withheld when the client did not ask for it
+- **GIVEN** a provider that streams "Hel", "lo" and then a usage-only chunk (empty `choices`, 7 prompt and 2
+  completion tokens)
+- **WHEN** a tenant posts a request with `"stream": true` and no `stream_options`
+- **THEN** every `data:` event before `data: [DONE]` has a non-empty `choices` list
+- **AND** the gateway records usage of 7 prompt and 2 completion tokens for the request
+
+#### Scenario: Usage chunk is forwarded when the client asks for it
+- **GIVEN** a provider that streams "Hel", "lo" and then a usage-only chunk
+- **WHEN** a tenant posts a request with `"stream": true` and `"stream_options": {"include_usage": true}`
+- **THEN** the last event before `data: [DONE]` is the usage chunk, with empty `choices` and its `usage` counts
 
 ### Requirement: Output token cap
 The gateway MUST cap the output length at the `MAX_OUTPUT_TOKENS` setting: a missing `max_tokens` (or

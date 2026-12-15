@@ -1,5 +1,6 @@
 """The objects a running gateway shares between requests."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from fastapi import Request
@@ -15,7 +16,7 @@ class Services:
     settings: Settings
     provider: Provider
     tenants: TenantStore
-    health_checks: dict[str, HealthCheck]
+    health_checks: Mapping[str, HealthCheck]
 
 
 def get_services(request: Request) -> Services:

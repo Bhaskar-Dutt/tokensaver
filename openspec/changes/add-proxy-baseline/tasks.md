@@ -94,15 +94,35 @@
       non-streaming request with the official openai client through the gateway. Verify that `ollama ps` shows only
       `LARGE_MODEL` loaded afterwards
 
-## 7. Done
+## 7. Verify findings (from openspec-verify-change)
 
-- [x] 7.1 Tests pass: `make test` (with `make up` running) passes, and every scenario in this change's four delta
+- [x] 7.1 W1: forward a usage-only stream chunk (empty `choices`) only when the client sent
+      `stream_options.include_usage: true`. Record usage on `request.state.usage` for streaming and non-streaming
+      requests. Make `FakeProvider` end every stream with a usage-only chunk, as Ollama does. Verify these pass:
+      `test_usage_chunk_is_withheld_when_the_client_did_not_ask_for_it` and
+      `test_usage_chunk_is_forwarded_when_the_client_asks_for_it`. All earlier streaming and openai-client tests
+      must still pass, and the acceptance test now reads `chunk.choices[0]` on every chunk
+- [x] 7.2 W2: the tenant-auth requirement now covers only `POST /v1/chat/completions` (spec wording only). Verify
+      that the four auth scenario tests pass unchanged
+- [x] 7.3 S1: a failed health check reports `error: <str(exc) or type(exc).__name__>`. Verify that
+      `test_health_error_without_a_message_reports_its_type` passes
+- [x] 7.4 S2: `create_app(settings=None, ...)` calls `get_settings()` only when it runs; remove the module-level
+      `app`; `make run` uses `uvicorn --factory tokensaver.gateway.app:create_app`. Verify that
+      `test_importing_the_gateway_needs_no_env` passes (it imports the module in a subprocess with an empty
+      environment) and that `make run` serves `/healthz` with status 200
+- [x] 7.5 S3: verify that `test_cancelled_stream_closes_the_provider_stream` passes: a client cancels a stream after
+      the first chunk, and `FakeProvider` reports its stream closed
+- [x] 7.6 S4: `make lint` runs `mypy src tests`. Fix every new error and verify that `make lint` passes
+
+## 8. Done
+
+- [x] 8.1 Tests pass: `make test` (with `make up` running) passes, and every scenario in this change's four delta
       specs has a test of the same name (check with `grep -c "def test_"` against the scenario list)
-- [x] 7.2 `make lint` passes (ruff check, ruff format --check, mypy)
-- [x] 7.3 Evals for this change pass: this change defines no evals (the eval harness arrives in
+- [x] 8.2 `make lint` passes (ruff check, ruff format --check, mypy)
+- [x] 8.3 Evals for this change pass: this change defines no evals (the eval harness arrives in
       `add-eval-harness`); its acceptance checks are the scenario tests above. Verify that no scenario in the delta
       specs names an eval id
-- [x] 7.4 Docs updated, verified by following the README quickstart from scratch:
+- [x] 8.4 Docs updated, verified by following the README quickstart from scratch:
       - README.md: what the gateway does, the quickstart (`make up`, `make db-migrate`,
         `uv run tokensaver tenants create dev`, `make run`, an openai-client example), and the `/healthz` and
         error-code table
