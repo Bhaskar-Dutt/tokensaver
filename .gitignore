@@ -1,0 +1,13 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+data/raw/
+data/llm_cache/
+models/*.bin
+models/*.safetensors
+tools/okf/
+.DS_Store

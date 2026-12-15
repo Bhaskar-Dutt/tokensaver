@@ -1,0 +1,79 @@
+# TokenSaver: LLM cost-optimisation gateway
+
+An OpenAI-compatible proxy between a customer-support chatbot and LLM providers.
+Goal: cut projected LLM cost by 50% or more (token counts priced at Claude API list prices) with answer
+quality within 5% of a large-model-only baseline, proven on a held-out replay set.
+This build is 100% free: local models via Ollama, bulk judging in a free Colab GPU notebook. Features: semantic cache, trained model router, live-data bypass,
+context compression, prompt caching, RAG over an OKF knowledge bundle, OKF-based cache invalidation,
+guardrails, reliability, evals, observability.
+
+## Workflow: OpenSpec, always
+- Every feature is an OpenSpec change: propose -> human review -> apply -> test -> archive.
+- Do not write feature code outside an active change in `openspec/changes/`.
+- Requirements use SHALL/MUST. Every requirement has GIVEN/WHEN/THEN scenarios.
+- Every scenario maps to at least one pytest test or eval. Name tests after the scenario.
+- Keep changes small: one change = one or two working sessions.
+- tasks.md ends with: tests pass, `make lint` passes, evals for this change pass, docs updated.
+
+## Machine limits: MacBook M2, 8 GB RAM
+- Day to day only `make up` (Redis + PostgreSQL). Observability stack only via `make up-obs`.
+- Ollama holds one model in memory at a time (OLLAMA_MAX_LOADED_MODELS=1). Code must not assume
+  both models are loaded; expect a few seconds of load time when switching between small and large.
+- Generation is slow on CPU/GPU-shared memory: cap MAX_OUTPUT_TOKENS (256) and keep replay sets small
+  (1,000 queries). Long replays run overnight or in Colab.
+- Embeddings: BAAI/bge-small-en-v1.5 via sentence-transformers, device "mps" with CPU fallback, batch size 32 or less.
+- No local LLM inference larger than 1B parameters. No local fine-tuning of transformers.
+  GPU training goes in a Colab notebook in `notebooks/`; the trained artefact is saved to `models/`
+  and the same training logic is kept as a script in `scripts/` for reproducibility.
+- Datasets: store as Parquet in `data/processed/`; never load a file over 500 MB fully into memory.
+
+## Stack and code rules
+- Python 3.12, uv, FastAPI, async httpx, pydantic-settings for config (read from .env).
+- Redis Stack for vectors (HNSW) and cache; PostgreSQL for request and cost logs.
+- Type hints everywhere; ruff + mypy clean; pytest for everything.
+- Never hard-code secrets or model names; read them from settings.
+- Models: SMALL_MODEL=llama3.2:1b and LARGE_MODEL=llama3.2:3b via Ollama (OpenAI-compatible API, `openai` SDK
+  with base_url). Judge: an open 7B instruct model run in Colab, never on the Mac.
+- Providers sit behind one `Provider` interface (chat, stream, count tokens). Ollama is the default
+  adapter. A paid adapter (Claude) may exist but stays disabled while MAX_SPEND_USD=0.
+
+## Zero-cost rules
+- This project spends no money. Any code path that would call a paid API refuses while MAX_SPEND_USD=0.
+- Cost is PROJECTED: token counts priced with config/prices.yaml (local model -> the Claude model it stands in for).
+  Always label it "projected cost at Claude list prices" in reports, dashboards and the README.
+- Cache every LLM response used for datasets/evals in `data/llm_cache/`, keyed by a hash of
+  (model, prompt, params), so the same generation is never repeated.
+- Bulk labelling and judging happen in `notebooks/` on a free Colab GPU: the repo exports a Parquet of
+  inputs, the notebook returns a Parquet of labels/scores, a script imports and validates them.
+- Unit tests and CI mock the provider; they never need Ollama or a GPU.
+
+## OKF knowledge bundle (`knowledge/`)
+- OKF version 0.3. `index.md` declares okf_version and links every concept.
+- Every concept has: type (Policy or Procedure), description, tags, sources, generated (by, at), stale_after.
+- NEVER write or edit the `verified` field. Only the human reviewer adds it after reading the concept.
+- Links between concepts use normal Markdown links to the file, not wiki links.
+- `make okf-validate` must pass. The validator checks structure only, not truth: groundedness evals check truth.
+
+## RAG rules
+- Retrieve only concepts that are verified, not deprecated, and not past stale_after.
+- Follow superseded_by to the replacement concept.
+- Retrieval = BM25 + dense vectors fused with reciprocal rank fusion, then a cross-encoder reranker
+  (default cross-encoder/ms-marco-MiniLM-L-6-v2). Low top rerank score -> "I don't know" with no LLM call.
+- Every factual sentence cites a retrieved chunk as [path.md#section]; citations are verified with an NLI
+  cross-encoder (cross-encoder/nli-deberta-v3-small). Unsupported sentences are dropped; only fully verified
+  answers may be cached.
+- Each cached answer stores the concept ids + content hashes it used (for invalidation).
+
+## Tenant budgets
+- Budgets are in projected USD per calendar month. Reserve worst-case cost atomically in Redis before a call,
+  settle after, release on failure. Policies: `block` (429 budget_exceeded) or `degrade` (small model only).
+
+## Evals and data hygiene
+- Splits are grouped by near-duplicate clusters (cosine > 0.9) and stratified by intent.
+- Tune only on validation data. Test splits are read only by `make final-eval`.
+- The final replay set (`data/processed/replay_test.parquet`) is never used by PR or nightly evals.
+- Report every headline number as mean and range over 3 runs, with judge-vs-human agreement.
+
+## Commands
+make up | make up-obs | make down | make run | make test | make lint | make okf-validate
+make eval-fast (PR suite) | make eval-nightly + Colab judging + make eval-import | make final-eval (once, at the end)

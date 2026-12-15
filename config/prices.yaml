@@ -1,0 +1,11 @@
+# USD per million tokens. Source: Claude API pricing page (platform.claude.com/docs/en/about-claude/pricing),
+# checked 2026-12-15. Local models are free to run; their token counts are priced as the Claude model
+# they stand in for, so cost reduction is reported as "projected at Claude list prices".
+profiles:
+  claude-list-2026-12:
+    stand_in:
+      "llama3.2:1b": claude-haiku-5-5
+      "llama3.2:3b": claude-sonnet-5-5
+    models:
+      claude-haiku-5-5:  {input: 0.10, output: 0.50, cache_read: 0.01}
+      claude-sonnet-5-5: {input: 2.00, output: 10.00, cache_read: 0.10}

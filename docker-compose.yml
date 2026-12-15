@@ -1,0 +1,35 @@
+# Day to day:      docker compose up -d            (Redis + PostgreSQL only, about 1 GB)
+# Dashboard work:  docker compose --profile observability up -d
+services:
+  redis:
+    image: redis/redis-stack-server:latest
+    ports: ["6379:6379"]
+    mem_limit: 512m
+    volumes: [redis-data:/data]
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: tokensaver
+      POSTGRES_PASSWORD: tokensaver
+      POSTGRES_DB: tokensaver
+    ports: ["5432:5432"]
+    mem_limit: 512m
+    volumes: [pg-data:/var/lib/postgresql/data]
+
+  prometheus:
+    image: prom/prometheus:latest
+    profiles: [observability]
+    ports: ["9090:9090"]
+    mem_limit: 256m
+    volumes: [./infra/prometheus.yml:/etc/prometheus/prometheus.yml:ro]
+
+  grafana:
+    image: grafana/grafana:latest
+    profiles: [observability]
+    ports: ["3000:3000"]
+    mem_limit: 256m
+
+volumes:
+  redis-data:
+  pg-data:
