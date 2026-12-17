@@ -2,7 +2,7 @@
 
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Sequence
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from pydantic import BaseModel, ConfigDict, Field
@@ -111,6 +111,8 @@ class Provider(ABC):
     """One LLM backend. The gateway only ever talks to this interface."""
 
     name: str
+    # Whether calls cost money. Every call to a paid provider passes the spend guard first.
+    paid: ClassVar[bool] = False
 
     @abstractmethod
     async def chat(self, request: ChatCompletionRequest) -> ChatCompletion:

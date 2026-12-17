@@ -9,18 +9,14 @@ from collections.abc import AsyncIterator
 
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 
-from tokensaver.providers.base import (
-    ChatCompletionRequest,
-    PaidProviderDisabled,
-    Provider,
-)
+from tokensaver.providers.base import ChatCompletionRequest, Provider
+from tokensaver.providers.guard import ensure_spend_allowed
 from tokensaver.settings import Settings
-
-REFUSAL = "paid providers are disabled while MAX_SPEND_USD=0"
 
 
 class ClaudeProvider(Provider):
     name = "claude"
+    paid = True
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
@@ -28,8 +24,7 @@ class ClaudeProvider(Provider):
 
     def _refuse_if_disabled(self) -> None:
         # Read the setting on every call, so lowering it to 0 at runtime takes effect at once.
-        if self._settings.max_spend_usd <= 0:
-            raise PaidProviderDisabled(REFUSAL)
+        ensure_spend_allowed(self, self._settings)
 
     async def chat(self, request: ChatCompletionRequest) -> ChatCompletion:
         self._refuse_if_disabled()

@@ -11,6 +11,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from tokensaver.accounting.store import PostgresUsageStore
 from tokensaver.db import make_engine, make_sessionmaker
 from tokensaver.settings import get_settings
 from tokensaver.tenants import PostgresTenantStore
@@ -63,7 +64,7 @@ def test_database_url() -> Iterator[str]:
 async def pg_engine(test_database_url: str) -> AsyncIterator[AsyncEngine]:
     engine = make_engine(test_database_url)
     async with engine.begin() as conn:
-        await conn.execute(text("TRUNCATE tenants RESTART IDENTITY"))
+        await conn.execute(text("TRUNCATE request_log, tenants RESTART IDENTITY"))
     yield engine
     await engine.dispose()
 
@@ -71,3 +72,8 @@ async def pg_engine(test_database_url: str) -> AsyncIterator[AsyncEngine]:
 @pytest.fixture
 def pg_store(pg_engine: AsyncEngine) -> PostgresTenantStore:
     return PostgresTenantStore(make_sessionmaker(pg_engine))
+
+
+@pytest.fixture
+def pg_usage(pg_engine: AsyncEngine) -> PostgresUsageStore:
+    return PostgresUsageStore(make_sessionmaker(pg_engine))

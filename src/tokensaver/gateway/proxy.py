@@ -1,25 +1,45 @@
-"""POST /v1/chat/completions: forward to the large model, non-streaming or as SSE."""
+"""POST /v1/chat/completions: forward to the large model, non-streaming or as SSE.
+
+Every request that passes authentication is recorded once in the request log, with the
+same fields whether it streamed or not (see `tokensaver.accounting.recorder`).
+"""
 
 import asyncio
-from collections.abc import AsyncIterator
+import logging
+from collections.abc import AsyncGenerator, AsyncIterator
+from dataclasses import replace
 
+import anyio
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from starlette.datastructures import State
+from starlette.requests import ClientDisconnect
+from starlette.types import Receive, Scope, Send
 
+from tokensaver.accounting.recorder import (
+    StreamAccounting,
+    UsageRecord,
+    estimate_text_tokens,
+    with_usage,
+)
 from tokensaver.gateway.auth import require_tenant
-from tokensaver.gateway.errors import from_provider_error, timeout_error
-from tokensaver.gateway.services import get_services
+from tokensaver.gateway.errors import OpenAIError, from_provider_error, timeout_error
+from tokensaver.gateway.request_context import request_context
+from tokensaver.gateway.services import Services, get_services
 from tokensaver.providers import (
     ChatCompletionRequest,
     ModelLoading,
+    PaidProviderDisabled,
     Provider,
     ProviderError,
     ProviderTimeout,
+    ensure_spend_allowed,
 )
 from tokensaver.settings import Settings
 from tokensaver.tenants import Tenant
+
+log = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -34,17 +54,63 @@ async def chat_completions(
 ) -> Response:
     services = get_services(request)
     upstream = prepare(body, services.settings)
-    if upstream.stream:
-        return await stream_response(
-            services.provider,
-            upstream,
-            services.settings,
-            state=request.state,
-            forward_usage=wants_usage(body),
-        )
-    completion = await complete(services.provider, upstream, services.settings)
+    context = request_context(request)
+    base = UsageRecord(
+        request_id=context.request_id,
+        tenant_id=tenant.id,
+        model=services.settings.large_model,
+        route="large",
+        stream=upstream.stream,
+        started_at=context.started_at,
+        started_monotonic=context.started_monotonic,
+        status="ok",
+    )
+    try:
+        if upstream.stream:
+            return await stream_response(
+                services,
+                upstream,
+                base,
+                state=request.state,
+                forward_usage=wants_usage(body),
+            )
+        completion = await complete(services.provider, upstream, services.settings)
+    except Exception as exc:
+        # Nothing reached the client: zero tokens, zero cost (design decision 9).
+        await services.record(failed(base, exc))
+        raise
     request.state.usage = completion.usage
+    if completion.usage is not None:
+        await services.record(with_usage(base, completion.usage))
+    else:
+        await services.record(estimated(base, upstream, completion))
     return JSONResponse(completion.model_dump(mode="json", exclude_unset=True))
+
+
+def failed(base: UsageRecord, exc: Exception) -> UsageRecord:
+    """The record of a request that failed before any output reached the client."""
+    if isinstance(exc, PaidProviderDisabled):
+        return replace(base, status="refused", error_type="provider_disabled")
+    if isinstance(exc, ProviderError):
+        return replace(base, status="error", error_type=from_provider_error(exc).type)
+    return replace(base, status="error", error_type="server_error")
+
+
+def estimated(
+    base: UsageRecord, request: ChatCompletionRequest, completion: ChatCompletion
+) -> UsageRecord:
+    """A provider that reported no usage: estimate both sides from the text."""
+    output_chars = sum(len(c.message.content or "") for c in completion.choices)
+    return replace(
+        base,
+        input_tokens=estimate_text_tokens(message_chars(request)),
+        output_tokens=estimate_text_tokens(output_chars),
+        usage_estimated=True,
+    )
+
+
+def message_chars(request: ChatCompletionRequest) -> int:
+    return sum(m.text_length() for m in request.messages)
 
 
 def wants_usage(body: ChatCompletionRequest) -> bool:
@@ -76,9 +142,11 @@ async def complete(
     try:
         async with asyncio.timeout(settings.request_timeout_s):
             try:
+                ensure_spend_allowed(provider, settings)
                 return await provider.chat(request)
             except ModelLoading:
                 await asyncio.sleep(settings.model_loading_retry_delay_s)
+                ensure_spend_allowed(provider, settings)
                 return await provider.chat(request)
     except TimeoutError as exc:
         raise ProviderTimeout("the model did not answer in time") from exc
@@ -87,22 +155,66 @@ async def complete(
 # --- Streaming ----------------------------------------------------------------------------
 
 
+class AccountedStreamingResponse(StreamingResponse):
+    """A StreamingResponse that always closes its body and records the stream's usage.
+
+    ASGI < 2.4 (uvicorn 0.57 reports 2.3): Starlette 1.10 cancels the stream's task group on
+    disconnect, so cleanup is shielded; ASGI >= 2.4: `send` raises OSError (ClientDisconnect)
+    and Starlette never closes the generator, so this class closes it.
+    """
+
+    def __init__(
+        self,
+        body: AsyncGenerator[str, None],
+        accounting: StreamAccounting,
+        cleanup_timeout_s: float,
+    ) -> None:
+        super().__init__(body, media_type="text/event-stream", headers=SSE_HEADERS)
+        self._body = body
+        self._accounting = accounting
+        self._cleanup_timeout_s = cleanup_timeout_s
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        except ClientDisconnect:
+            # ASGI >= 2.4 only. The client is gone, so there is nobody to answer and nothing
+            # went wrong: the row records it as `cancelled`.
+            log.debug(
+                "client disconnected mid-stream: request_id=%s",
+                self._accounting.request_id,
+            )
+        finally:
+            # Shielded so a cancelled request still records; bounded so a hung upstream or
+            # database cannot keep it alive. Both calls do nothing the second time.
+            with anyio.move_on_after(self._cleanup_timeout_s, shield=True):
+                await self._body.aclose()
+                await self._accounting.finish()
+
+
 async def stream_response(
-    provider: Provider,
+    services: Services,
     request: ChatCompletionRequest,
-    settings: Settings,
+    base: UsageRecord,
     *,
     state: State,
     forward_usage: bool,
 ) -> StreamingResponse:
     """Wait for the first chunk before answering, so early failures keep a real status."""
+    settings = services.settings
     deadline = asyncio.get_running_loop().time() + settings.request_timeout_s
-    first, rest = await _first_chunk(provider, request, settings, deadline)
-    return StreamingResponse(
-        _sse(first, rest, deadline, state=state, forward_usage=forward_usage),
-        media_type="text/event-stream",
-        headers=SSE_HEADERS,
+    first, rest = await _first_chunk(services.provider, request, settings, deadline)
+    accounting = StreamAccounting(base, message_chars(request), services.record)
+    body = _sse(
+        first,
+        rest,
+        deadline,
+        accounting=accounting,
+        cleanup_timeout_s=settings.usage_write_timeout_s,
+        state=state,
+        forward_usage=forward_usage,
     )
+    return AccountedStreamingResponse(body, accounting, settings.usage_write_timeout_s)
 
 
 async def _first_chunk(
@@ -113,6 +225,7 @@ async def _first_chunk(
 ) -> tuple[ChatCompletionChunk | None, AsyncIterator[ChatCompletionChunk]]:
     retried = False
     while True:
+        ensure_spend_allowed(provider, settings)
         chunks = aiter(provider.stream(request))
         try:
             async with asyncio.timeout_at(deadline):
@@ -142,41 +255,62 @@ async def _sse(
     rest: AsyncIterator[ChatCompletionChunk],
     deadline: float,
     *,
+    accounting: StreamAccounting,
+    cleanup_timeout_s: float,
     state: State,
     forward_usage: bool,
-) -> AsyncIterator[str]:
+) -> AsyncGenerator[str, None]:
     """SSE body. After the first byte a failure can only be reported as a final event.
 
-    A usage-only chunk (no choices) is always recorded on `state.usage`, but reaches the
-    client only if it asked for it, as OpenAI does: unasked, it breaks `chunk.choices[0]`.
+    A usage-only chunk (no choices) is always recorded, but reaches the client only if it
+    asked for it, as OpenAI does: unasked, it breaks `chunk.choices[0]`. Output characters
+    are counted after each `yield` returns, so only text the client received is estimated.
     """
 
     def relay(chunk: ChatCompletionChunk) -> str | None:
         if chunk.usage is not None:
             state.usage = chunk.usage
+            accounting.usage = chunk.usage
         if not chunk.choices and not forward_usage:
             return None
         return _event(chunk)
 
     try:
-        if first is not None and (event := relay(first)) is not None:
-            yield event
+        chunk = first
         while True:
+            if chunk is not None and (event := relay(chunk)) is not None:
+                yield event
+                accounting.streamed_chars += _content_chars(chunk)
             try:
                 async with asyncio.timeout_at(deadline):
                     chunk = await anext(rest)
             except StopAsyncIteration:
                 break
-            if (event := relay(chunk)) is not None:
-                yield event
+        accounting.completed = True
         yield "data: [DONE]\n\n"
     except TimeoutError:
-        yield timeout_error().sse_event()
+        error = timeout_error()
+        accounting.error_type = error.type
+        yield error.sse_event()
     except ProviderError as exc:
-        yield from_provider_error(exc).sse_event()
+        error = from_provider_error(exc)
+        accounting.error_type = error.type
+        yield error.sse_event()
+    except Exception:
+        # A bug, not a provider failure: same final event shape as a 500 (design decision 9).
+        log.exception("stream failed: request_id=%s", accounting.request_id)
+        error = OpenAIError(500, "internal gateway error", "server_error")
+        accounting.error_type = error.type
+        yield error.sse_event()
     finally:
-        # Also runs when the client disconnects: stop the upstream generation.
-        await _close(rest)
+        # Also runs when the client disconnects: stop the upstream generation, then record.
+        with anyio.move_on_after(cleanup_timeout_s, shield=True):
+            await _close(rest)
+            await accounting.finish()
+
+
+def _content_chars(chunk: ChatCompletionChunk) -> int:
+    return sum(len(choice.delta.content or "") for choice in chunk.choices)
 
 
 def _event(chunk: ChatCompletionChunk) -> str:

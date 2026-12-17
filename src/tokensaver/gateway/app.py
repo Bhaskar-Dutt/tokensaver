@@ -3,16 +3,20 @@
 There is no module-level app, so importing this module needs no .env or environment.
 """
 
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
+from datetime import datetime
 
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from redis.asyncio import Redis
 
+from tokensaver.accounting.prices import PriceTable
+from tokensaver.accounting.store import PostgresUsageStore, UsageStore
 from tokensaver.db import make_engine, make_sessionmaker
 from tokensaver.gateway import proxy
+from tokensaver.gateway import usage as usage_report
 from tokensaver.gateway.errors import register_error_handlers
 from tokensaver.gateway.health import (
     HealthCheck,
@@ -21,7 +25,8 @@ from tokensaver.gateway.health import (
     redis_check,
     run_checks,
 )
-from tokensaver.gateway.services import Services, get_services
+from tokensaver.gateway.request_context import RequestContextMiddleware
+from tokensaver.gateway.services import Services, get_services, utc_now
 from tokensaver.providers import Provider, build_provider
 from tokensaver.settings import Settings, get_settings
 from tokensaver.tenants import PostgresTenantStore, TenantStore
@@ -32,14 +37,20 @@ def create_app(
     provider: Provider | None = None,
     tenant_store: TenantStore | None = None,
     health_checks: Mapping[str, HealthCheck] | None = None,
+    usage_store: UsageStore | None = None,
+    clock: Callable[[], datetime] | None = None,
 ) -> FastAPI:
     """Build the gateway. Anything not passed in is created when the app starts.
 
     Nothing connects at import or construction time: engines and clients connect lazily.
-    A paid provider with MAX_SPEND_USD=0 makes startup fail. Without `settings`, they are
-    read from the environment and `.env` now, when the factory runs, not at import.
+    Invalid settings, or a LARGE_MODEL the price profile cannot price, fail right here, so
+    `uvicorn --factory` refuses to start. A paid provider with MAX_SPEND_USD=0 fails at
+    startup. Without `settings`, they are read from the environment and `.env` now, when
+    the factory runs, not at import.
     """
     settings = settings if settings is not None else get_settings()
+    prices = PriceTable.load(settings.prices_file, settings.price_profile)
+    prices.price_for(settings.large_model)  # no projected cost, no gateway
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -51,11 +62,15 @@ def create_app(
 
             tenants = tenant_store
             checks = health_checks
-            if tenants is None or checks is None:
+            usage = usage_store
+            if tenants is None or checks is None or usage is None:
                 engine = make_engine(settings.database_url)
                 stack.push_async_callback(engine.dispose)
+                sessions = make_sessionmaker(engine)
                 if tenants is None:
-                    tenants = PostgresTenantStore(make_sessionmaker(engine))
+                    tenants = PostgresTenantStore(sessions)
+                if usage is None:
+                    usage = PostgresUsageStore(sessions)
                 if checks is None:
                     redis = Redis.from_url(settings.redis_url)
                     stack.push_async_callback(redis.aclose)
@@ -73,12 +88,17 @@ def create_app(
                 provider=active_provider,
                 tenants=tenants,
                 health_checks=checks,
+                prices=prices,
+                usage=usage,
+                clock=clock or utc_now,
             )
             yield
 
     app = FastAPI(title="TokenSaver gateway", lifespan=lifespan)
     register_error_handlers(app)
+    app.add_middleware(RequestContextMiddleware)
     app.include_router(proxy.router)
+    app.include_router(usage_report.router)
 
     @app.get("/healthz")
     async def healthz(request: Request) -> JSONResponse:

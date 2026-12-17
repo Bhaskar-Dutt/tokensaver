@@ -1,18 +1,25 @@
 """Test doubles: a scripted provider, an in-memory tenant store, and OpenAI payload builders."""
 
 import asyncio
-from collections.abc import AsyncIterator, Mapping
+import contextlib
+import json
+from collections.abc import AsyncIterator, Callable, Mapping, MutableMapping
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any, Literal
 
 import httpx
 from fastapi import FastAPI
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
+from starlette.requests import ClientDisconnect
 
+from tokensaver.accounting.store import DailyUsage, UsageRow
 from tokensaver.gateway.app import create_app
 from tokensaver.gateway.health import HealthCheck
-from tokensaver.providers import ChatCompletionRequest, Provider, ProviderError
+from tokensaver.gateway.services import Services
+from tokensaver.providers import ChatCompletionRequest, Provider
 from tokensaver.settings import Settings
 from tokensaver.tenants import (
     Tenant,
@@ -22,8 +29,11 @@ from tokensaver.tenants import (
     hash_key,
 )
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+PRICES_FILE = REPO_ROOT / "config" / "prices.yaml"
 STALL_S = 3600.0  # "never answers": long enough that only a timeout ends it
 STREAM_USAGE = {"prompt_tokens": 7, "completion_tokens": 2, "total_tokens": 9}
+CHAT_USAGE = {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}
 
 
 def make_settings(**overrides: Any) -> Settings:
@@ -39,6 +49,9 @@ def make_settings(**overrides: Any) -> Settings:
         "request_timeout_s": 5.0,
         "model_loading_retry_delay_s": 0.0,
         "healthz_timeout_s": 1.0,
+        "price_profile": "claude-list-2026-12",
+        "prices_file": PRICES_FILE,
+        "usage_write_timeout_s": 2.0,
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)
@@ -47,7 +60,11 @@ def make_settings(**overrides: Any) -> Settings:
 # --- OpenAI payloads ---------------------------------------------------------------------
 
 
-def completion_dict(content: str, model: str = "llama3.2:3b") -> dict[str, Any]:
+def completion_dict(
+    content: str,
+    model: str = "llama3.2:3b",
+    usage: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     return {
         "id": "chatcmpl-fake",
         "object": "chat.completion",
@@ -60,7 +77,7 @@ def completion_dict(content: str, model: str = "llama3.2:3b") -> dict[str, Any]:
                 "finish_reason": "stop",
             }
         ],
-        "usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10},
+        "usage": usage if usage is not None else CHAT_USAGE,
     }
 
 
@@ -70,7 +87,7 @@ def chunk_dict(
     *,
     first: bool = False,
     finish_reason: str | None = None,
-    usage: dict[str, int] | None = None,
+    usage: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     delta: dict[str, Any] = {}
     if first:
@@ -105,15 +122,22 @@ class Reply:
     chunks:      stream pieces, in order
     delay_s:     wait before answering / before the first chunk
     stall_after: chat stalls when set; stream stalls after this many chunks
+    usage:       the usage reported (chat body, or the stream's final usage-only chunk);
+                 None means the defaults CHAT_USAGE / STREAM_USAGE
+    fail:        stream only: raised after the chunks, instead of the usage chunk
+    omit_usage:  chat only: the completion has no `usage` object
     """
 
     content: str = "Hello"
     chunks: list[str] | None = None
     delay_s: float = 0.0
     stall_after: int | None = None
+    usage: dict[str, Any] | None = None
+    fail: Exception | None = None
+    omit_usage: bool = False
 
 
-type Step = Reply | ProviderError
+type Step = Reply | Exception  # an exception step is raised by the call
 
 
 class FakeProvider(Provider):
@@ -130,7 +154,7 @@ class FakeProvider(Provider):
     def _next(self, request: ChatCompletionRequest) -> Reply:
         self.calls.append(request.model_copy(deep=True))
         step = self._script[min(len(self.calls), len(self._script)) - 1]
-        if isinstance(step, ProviderError):
+        if isinstance(step, Exception):
             raise step
         return step
 
@@ -139,9 +163,10 @@ class FakeProvider(Provider):
         await asyncio.sleep(step.delay_s)
         if step.stall_after is not None:
             await asyncio.sleep(STALL_S)
-        return ChatCompletion.model_validate(
-            completion_dict(step.content, request.model or "fake")
-        )
+        body = completion_dict(step.content, request.model or "fake", step.usage)
+        if step.omit_usage:
+            del body["usage"]
+        return ChatCompletion.model_validate(body)
 
     async def stream(
         self, request: ChatCompletionRequest
@@ -167,12 +192,21 @@ class FakeProvider(Provider):
                 )
             if step.stall_after is not None and step.stall_after >= len(pieces):
                 await asyncio.sleep(STALL_S)
+            if step.fail is not None:
+                raise step.fail
             # Like Ollama with include_usage: a final chunk with no choices, only usage.
             yield ChatCompletionChunk.model_validate(
-                chunk_dict(None, model, usage=STREAM_USAGE)
+                chunk_dict(None, model, usage=step.usage or STREAM_USAGE)
             )
         finally:
             self.streams_closed[index] = True
+
+
+class PaidFakeProvider(FakeProvider):
+    """A FakeProvider that costs money: the spend guard must stop it at MAX_SPEND_USD=0."""
+
+    name = "paid-fake"
+    paid = True
 
 
 # --- Tenants -----------------------------------------------------------------------------
@@ -205,6 +239,44 @@ class InMemoryTenantStore:
         self._rows[name] = (tid, digest, True)
 
 
+# --- Request log -------------------------------------------------------------------------
+
+
+class InMemoryUsageStore:
+    """UsageStore in a list. Keeps the first row per request id, like the database."""
+
+    def __init__(self) -> None:
+        self.rows: list[UsageRow] = []
+        self.insert_calls = 0
+
+    async def insert(self, row: UsageRow) -> bool:
+        self.insert_calls += 1
+        if any(r.request_id == row.request_id for r in self.rows):
+            return False
+        self.rows.append(row)
+        return True
+
+    async def daily(self, tenant_id: int, start: date, end: date) -> list[DailyUsage]:
+        raise NotImplementedError("usage reports are tested against PostgreSQL")
+
+
+class FailingUsageStore(InMemoryUsageStore):
+    """Every write raises."""
+
+    async def insert(self, row: UsageRow) -> bool:
+        self.insert_calls += 1
+        raise RuntimeError("database is down")
+
+
+class HangingUsageStore(InMemoryUsageStore):
+    """Every write waits forever (until cancelled)."""
+
+    async def insert(self, row: UsageRow) -> bool:
+        self.insert_calls += 1
+        await asyncio.sleep(STALL_S)
+        return True
+
+
 # --- A gateway wired with fakes ----------------------------------------------------------
 
 
@@ -214,7 +286,12 @@ class Gateway:
     client: httpx.AsyncClient
     provider: FakeProvider
     tenants: InMemoryTenantStore
+    usage: InMemoryUsageStore
     key: str  # active key of tenant "acme"
+
+    @property
+    def services(self) -> Services:
+        return get_services_of(self.app)
 
     def auth(self, key: str | None = None) -> dict[str, str]:
         return {"Authorization": f"Bearer {key or self.key}"}
@@ -225,9 +302,13 @@ async def running_gateway(
     provider: FakeProvider | None = None,
     settings: Settings | None = None,
     health_checks: Mapping[str, HealthCheck] | None = None,
+    usage: InMemoryUsageStore | None = None,
+    clock: Callable[[], datetime] | None = None,
 ) -> AsyncIterator[Gateway]:
-    """The app with a fake provider and tenant store, lifespan started, in-process client."""
+    """The app wired with fakes only (never the developer's database), lifespan started,
+    and an in-process client."""
     provider = provider or FakeProvider()
+    usage = usage if usage is not None else InMemoryUsageStore()
     tenants = InMemoryTenantStore()
     _, key = await tenants.create("acme")
     app = create_app(
@@ -235,13 +316,21 @@ async def running_gateway(
         provider=provider,
         tenant_store=tenants,
         health_checks=health_checks if health_checks is not None else {},
+        usage_store=usage,
+        clock=clock,
     )
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(
             transport=transport, base_url="http://gw"
         ) as client:
-            yield Gateway(app, client, provider, tenants, key)
+            yield Gateway(app, client, provider, tenants, usage, key)
+
+
+def get_services_of(app: FastAPI) -> Services:
+    services = app.state.services
+    assert isinstance(services, Services)
+    return services
 
 
 def sse_events(body: str) -> list[str]:
@@ -249,3 +338,95 @@ def sse_events(body: str) -> list[str]:
     return [
         line[len("data: ") :] for line in body.splitlines() if line.startswith("data: ")
     ]
+
+
+# --- Raw ASGI streaming client --------------------------------------------------------------
+# httpx's ASGITransport buffers whole responses and cannot disconnect mid-stream, so these
+# tests drive the ASGI app directly, on either of Starlette's disconnect paths.
+
+
+@dataclass
+class RawExchange:
+    status: int | None = None
+    headers: dict[str, str] = field(default_factory=dict)
+    bodies: list[bytes] = field(default_factory=list)
+    disconnected_at: float | None = None
+    ended_at: float | None = None
+
+    @property
+    def seconds_after_disconnect(self) -> float:
+        assert self.disconnected_at is not None and self.ended_at is not None
+        return self.ended_at - self.disconnected_at
+
+
+async def raw_stream(
+    gw: Gateway,
+    payload: dict[str, Any],
+    *,
+    spec_version: Literal["2.3", "2.4"],
+    disconnect_after: int,
+    timeout_s: float = 5.0,
+) -> RawExchange:
+    """POST `payload` and disconnect after `disconnect_after` non-empty body messages.
+
+    ASGI 2.3: the client sends `http.disconnect` (Starlette cancels the stream's task group).
+    ASGI 2.4: the next `send` raises OSError (Starlette raises ClientDisconnect and never
+    closes the body generator).
+    """
+    loop = asyncio.get_running_loop()
+    exchange = RawExchange()
+    inbox: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    body = json.dumps(payload).encode()
+    await inbox.put({"type": "http.request", "body": body, "more_body": False})
+
+    async def receive() -> dict[str, Any]:
+        return await inbox.get()
+
+    async def send(message: MutableMapping[str, Any]) -> None:
+        if message["type"] == "http.response.start":
+            exchange.status = message["status"]
+            exchange.headers = {
+                k.decode().lower(): v.decode() for k, v in message["headers"]
+            }
+            return
+        if spec_version == "2.4" and len(exchange.bodies) >= disconnect_after:
+            exchange.disconnected_at = loop.time()
+            raise OSError("client went away")
+        if message.get("body"):
+            exchange.bodies.append(message["body"])
+        if (
+            spec_version == "2.3"
+            and len(exchange.bodies) == disconnect_after
+            and exchange.disconnected_at is None
+        ):
+            exchange.disconnected_at = loop.time()
+            await inbox.put({"type": "http.disconnect"})
+
+    with contextlib.suppress(ClientDisconnect):
+        await asyncio.wait_for(
+            gw.app(chat_scope(gw, spec_version), receive, send), timeout=timeout_s
+        )
+    exchange.ended_at = loop.time()
+    return exchange
+
+
+def chat_scope(gw: Gateway, spec_version: str = "2.3") -> dict[str, Any]:
+    """An ASGI scope for an authenticated POST /v1/chat/completions."""
+    return {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": spec_version},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/v1/chat/completions",
+        "raw_path": b"/v1/chat/completions",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [
+            (b"host", b"gw"),
+            (b"content-type", b"application/json"),
+            (b"authorization", f"Bearer {gw.key}".encode()),
+        ],
+        "client": ("127.0.0.1", 50000),
+        "server": ("gw", 80),
+    }

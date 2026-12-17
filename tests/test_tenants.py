@@ -66,7 +66,7 @@ def _truncate(url: str) -> None:
 
     engine = create_engine(url)
     with engine.begin() as conn:
-        conn.execute(text("TRUNCATE tenants RESTART IDENTITY"))
+        conn.execute(text("TRUNCATE request_log, tenants RESTART IDENTITY"))
     engine.dispose()
 
 

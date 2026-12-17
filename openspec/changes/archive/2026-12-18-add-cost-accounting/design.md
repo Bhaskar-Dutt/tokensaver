@@ -119,6 +119,18 @@ A small ASGI middleware does three things for every HTTP request:
 
 A client's `X-Request-ID` header is ignored.
 
+**Unexpected 500s.** Starlette sends the response for an unhandled exception from `ServerErrorMiddleware`, which
+always sits outside every added middleware, so that one response never passes through this middleware. The
+generic `Exception` handler runs there and reads the request id from `request.state` (the scope's state dict is
+shared with the inner layers), so it adds `X-Request-ID` to the 500 itself. The 500 and the log row then carry
+the same id, like every other response.
+
+Alternatives considered for the 500 path:
+- A pure ASGI wrapper around the whole app. `create_app` must return the FastAPI object: `uvicorn --factory`,
+  `app.state`, the lifespan and the tests all use it, and a wrapper would hide it.
+- Overriding `build_middleware_stack` to put this middleware outside `ServerErrorMiddleware`. That depends on
+  Starlette's internal stack layout, and the generic handler already covers the only response it would fix.
+
 Alternative considered: Starlette's `BaseHTTPMiddleware`. It lost because it wraps streaming bodies in its own
 task and changes how a client disconnect cancels the stream, which decision 7 depends on.
 
@@ -161,9 +173,11 @@ task and changes how a client disconnect cancels the stream, which decision 7 de
 Both paths call it:
 
 - **Non-streaming:** the handler wraps `complete()`:
-  - success: status `ok` with the exact usage;
+  - success: status `ok` with the exact usage, or with estimated counts and `usage_estimated = true` if the
+    provider reported none (decision 9);
   - `PaidProviderDisabled`: status `refused`;
   - any other `ProviderError`: status `error`, with the error type from `from_provider_error`;
+  - any other exception: status `error`, error type `server_error`;
   - then it re-raises, so the existing error handlers still answer.
 
   The insert is awaited before the response returns, which takes at most `USAGE_WRITE_TIMEOUT_S`.
@@ -212,6 +226,16 @@ request id together keep it to one row.
 Uvicorn 0.57.0 reports ASGI 2.3 (`"spec_version": "2.3"` in its HTTP protocols), so the real server takes the
 first path. A short comment on `AccountedStreamingResponse` states this.
 
+On the ASGI 2.4 path, `AccountedStreamingResponse` catches the `ClientDisconnect` itself and logs it at debug
+level: the client is gone, nothing failed, and the row already records it as `cancelled`. A registered exception
+handler cannot do this. Starlette refuses to call one once the response has started (it raises `RuntimeError`
+instead), and before the response starts FastAPI turns any error while reading the body, a disconnect included,
+into a 400.
+
+`_sse` also catches any other exception, which is a gateway bug rather than a provider failure. It logs it with
+`log.exception` and the request id, sets the error type to `server_error`, and ends the stream with a final
+`server_error` event, so the row is `error`, not `cancelled`.
+
 **Pinned versions.** `uv.lock` pins starlette 1.10.0, uvicorn 0.57.0 and anyio 4.16.0, confirmed on 2026-12-17 with
 `uv lock --check` passing. `pyproject.toml` has only lower bounds, so an upgrade happens only through a deliberate
 `uv lock --upgrade`. The disconnect tests catch a change in behaviour before such an upgrade is committed.
@@ -241,8 +265,10 @@ Estimated rows use ceil(characters / 3.5), not the reservation formula with its 
 |---|---|---|---|
 | Success | `ok` | null | exact |
 | Spend guard refusal | `refused` | `provider_disabled` | 0 |
+| Success, but the provider reported no usage (non-streaming) | `ok` | null | estimated from the message and completion text, `usage_estimated = true` |
 | Provider failure before any output reached the client (non-streaming, or before the first chunk) | `error` | the OpenAI `type` the client got (`provider_error`, `timeout`, `model_loading`, `invalid_request_error`) | 0, cost 0 |
-| Failure after streaming started | `error` | the type in the final error event | estimated |
+| Unexpected gateway error before any output (a bug) | `error` | `server_error` (the client gets a 500) | 0, cost 0 |
+| Failure after streaming started | `error` | the type in the final error event (`provider_error`, `timeout`, or `server_error` for a bug) | estimated |
 | Client disconnect before the usage chunk | `cancelled` | null | estimated |
 
 The real Claude API does not bill a failed request. It does bill one cut off by a client-side timeout; treating
@@ -270,6 +296,7 @@ that case as zero cost is accepted (see Risks).
     OpenAI-style 400 whose `param` is `from` or `to`. FastAPI's own validation would report `query.from`.
   - A range error (`from` after `to`, or more than 366 days) names `from`.
   - A tenant mismatch raises `OpenAIError(403, ..., "permission_error")`.
+  - An empty value (`?tenant=&from=&to=`) counts as absent, so it gets the default.
 - **Defaults:** `from` and `to` come from an injectable clock, `Services.clock` (default `datetime.now(UTC)`),
   so the current-month test is deterministic.
 - **Query:**

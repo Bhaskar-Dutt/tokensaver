@@ -12,7 +12,13 @@ import pytest
 import uvicorn
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 
-from tests.fakes import FakeProvider, InMemoryTenantStore, Reply, make_settings
+from tests.fakes import (
+    FakeProvider,
+    InMemoryTenantStore,
+    InMemoryUsageStore,
+    Reply,
+    make_settings,
+)
 from tokensaver.gateway.app import create_app
 from tokensaver.providers import Provider
 from tokensaver.settings import Settings, get_settings
@@ -28,7 +34,11 @@ def serve(settings: Settings, provider: Provider | None) -> Iterator[tuple[str, 
     tenants = InMemoryTenantStore()
     _, key = asyncio.run(tenants.create("acme"))
     app = create_app(
-        settings, provider=provider, tenant_store=tenants, health_checks={}
+        settings,
+        provider=provider,
+        tenant_store=tenants,
+        health_checks={},
+        usage_store=InMemoryUsageStore(),  # never the developer's database
     )
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

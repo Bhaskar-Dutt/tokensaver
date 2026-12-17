@@ -9,6 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from tokensaver.gateway.request_context import request_id_header
 from tokensaver.providers import (
     ModelLoading,
     PaidProviderDisabled,
@@ -77,8 +78,10 @@ def timeout_error() -> OpenAIError:
     return from_provider_error(ProviderTimeout("the model did not answer in time"))
 
 
-def _respond(error: OpenAIError) -> JSONResponse:
-    headers = {"WWW-Authenticate": "Bearer"} if error.status == 401 else None
+def _respond(error: OpenAIError, headers: dict[str, str] | None = None) -> JSONResponse:
+    headers = dict(headers or {})
+    if error.status == 401:
+        headers["WWW-Authenticate"] = "Bearer"
     return JSONResponse(error.body(), status_code=error.status, headers=headers)
 
 
@@ -111,7 +114,12 @@ async def _http_error(request: Request, exc: Exception) -> JSONResponse:
 
 async def _unexpected_error(request: Request, exc: Exception) -> JSONResponse:
     log.exception("unhandled error", exc_info=exc)
-    return _respond(OpenAIError(500, "internal gateway error", "server_error"))
+    # Starlette sends this 500 from its outermost layer, outside RequestContextMiddleware,
+    # so the request id header is added here (design decision 5).
+    return _respond(
+        OpenAIError(500, "internal gateway error", "server_error"),
+        headers=request_id_header(request),
+    )
 
 
 def register_error_handlers(app: FastAPI) -> None:

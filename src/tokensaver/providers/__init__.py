@@ -15,6 +15,7 @@ from tokensaver.providers.base import (
     estimate_tokens,
 )
 from tokensaver.providers.claude import ClaudeProvider
+from tokensaver.providers.guard import ensure_spend_allowed
 from tokensaver.providers.ollama import OllamaProvider
 from tokensaver.settings import Settings
 
@@ -31,6 +32,7 @@ __all__ = [
     "ProviderTimeout",
     "ProviderUpstreamError",
     "build_provider",
+    "ensure_spend_allowed",
     "estimate_tokens",
 ]
 

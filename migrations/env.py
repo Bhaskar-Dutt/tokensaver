@@ -5,7 +5,8 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
-import tokensaver.tenants.models  # noqa: F401 - registers tables on Base.metadata
+import tokensaver.accounting.models
+import tokensaver.tenants.models  # noqa: F401 - these two imports register the tables
 from tokensaver.db import Base
 from tokensaver.settings import get_settings
 
