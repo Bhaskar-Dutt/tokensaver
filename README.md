@@ -110,3 +110,7 @@ make lint         # ruff check, ruff format --check, mypy
 ```
 
 Every feature is an OpenSpec change in `openspec/changes/`. Each spec scenario has a test with the same name.
+
+## Design decision
+What went wrong - Streaming responses lost cost data when client disconnects. Recording usage in the stream's cleanup wasn't enough, because Starlette cancelled that cleanup too. I shielded the write with a timeout, forced deterministic generator cleanup, made recording idempotent, and covered both disconnect paths with tests.
+When a user closes the connection mid-stream, the web server (Uvicorn) and the framework (Starlette) clean up, and how they do it depends on a version setting (ASGI 2.3 vs 2.4)
