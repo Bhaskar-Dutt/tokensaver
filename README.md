@@ -7,6 +7,8 @@ cost without losing answer quality. It runs entirely on local models through Oll
 **Current state:** the baseline proxy. Every request goes to the large model (`LARGE_MODEL`). This is the
 large-model-only baseline that later savings (caching, routing, compression) are measured against. Every
 request is logged with its tokens and its projected cost at Claude list prices.
+A support knowledge base (`knowledge/`, see below) is written and awaits human review; the gateway does not use it
+yet.
 
 ## Quickstart
 
@@ -224,6 +226,78 @@ Each tenant row records in `key_rotated_at` (UTC) when its current key was issue
 time and `rotate` to the rotation time; `revoke` leaves it alone. No command shows it yet; read it with SQL, for
 example `SELECT name, key_rotated_at FROM tenants;`.
 
+## Knowledge base
+
+`knowledge/` is the support knowledge base: an [OKF 0.3](.claude/skills/okf-generate/SKILL.md) bundle of 4 policies
+and 25 procedures written from the answers in the Bitext customer support dataset. The gateway does not read it
+yet; `add-grounded-answers` will answer from it.
+
+**Source and licence.** `make data-bitext` downloads `bitext/Bitext-customer-support-llm-chatbot-training-dataset`
+with the Hugging Face `datasets` library (a dev dependency) at a pinned revision into `data/raw/bitext/`, which is
+not committed: a Parquet file and `REVISION` (the full commit hash, row count, intents, categories and licence).
+`uv run python scripts/bitext_digest.py` then writes one digest per intent (`data/raw/bitext/digests/`, the
+material the concepts are written from) and the committed evidence file `tests/fixtures/bitext_evidence.json`
+(every number and `{{...}}` placeholder in each intent's answers). The dataset is licensed CDLA-Sharing-1.0, and
+the concepts derived from it are shared under the same licence, as `knowledge/NOTICE` states. `knowledge/log.md`
+records the exact commit hash the bundle was written from.
+
+**Layout.** One `Procedure` in `procedures/` for each intent whose answers give steps, and one `Policy` in
+`policies/` for each category whose answers state rules (refunds, payment methods, delivery, customer support).
+Each rule is stated in one place, its policy: procedures hold only steps and link to the policy they depend on.
+`check_refund_policy` and `contact_customer_service` have no procedure, because their answers are only the rule;
+their policies cite them instead.
+
+**Placeholders and the facts check.** Bitext answers give store details as placeholders, such as
+`{{Order Number}}` or `{{Customer Support Phone Number}}`. Concepts keep them exactly as the answers spell them
+and set no store-specific terms: no fees, time limits, amounts, hours or contact details of their own.
+`tokensaver.okf.unsupported_facts(concept, evidence)` reports any number (in digits or words; numbered-list
+markers are ignored) or placeholder that the answers of the concept's cited intents do not contain. The bundle
+tests run it on every concept.
+
+**Provenance.** Right after writing a concept, its author stamps it:
+
+```bash
+uv run python scripts/okf_stamp.py --model <model ID> knowledge/procedures/<name>.md
+```
+
+This adds `generated.by` (`claude-code/<model>`), `generated.at` (IST, `+05:30`) and `stale_after`, 90 days
+later. `--model` is required and names the model that wrote the concept; the writing session passes its own model
+ID. A missing or empty `--model`, or one containing spaces or `/`, is refused and no file changes; so is a file
+that already has `generated`, `stale_after` or `verified`.
+
+**Review workflow.** No concept is used until a human has read and verified it:
+
+```bash
+uv run tokensaver okf verify procedures/cancel-order --by <your-name>   # after reading the concept
+uv run tokensaver okf unverify procedures/cancel-order                  # withdraw, or after a rename or delete
+```
+
+- Both commands are interactive: you confirm by typing the concept id. Without a terminal they refuse and change
+  nothing. `--bundle` defaults to `knowledge`.
+- `verify` adds a `verified` entry by `human:<your-name>` to the concept and records the hash of its body in
+  `knowledge/verified.lock`. Commit both.
+- A concept is usable (`tokensaver.okf.is_usable(concept, now)`) only if it has a `human:` verification no older
+  than its `generated.at`, its body hash equals the locked hash, its `status` is `stable` (no `status` counts as
+  stable; `draft` and `deprecated` are not usable), and `now` is before `stale_after`.
+- Any edit to a verified concept's body makes it unusable until it is verified again. The hash covers the body
+  only, with line endings, trailing spaces and blank lines at either end normalized; frontmatter edits do not
+  change it.
+- `stale_after` is the 90-day review cycle. After a review, update `stale_after` by hand (a frontmatter edit,
+  which keeps the hash), or regenerate and stamp the concept and verify it again.
+- Renaming or deleting a verified concept leaves its lock entry behind, and loading the bundle then fails with an
+  error that names the concept and the `tokensaver okf unverify` command to run.
+
+**Loader API** (`tokensaver.okf`):
+
+- `load_bundle(root)` returns a `Bundle`, a mapping from concept id (the path without `.md`, such as
+  `procedures/cancel-order`) to a frozen `Concept`: `type`, `description`, `tags`, `sources`, `generated`,
+  `verified`, `status`, `superseded_by`, `stale_after`, `body`, `content_hash` and `locked_hash`. A file that
+  cannot be parsed, or a broken `verified.lock`, raises `BundleError` naming the file.
+- `is_usable(concept, now)` applies the rules above; `now` must be timezone-aware.
+- `resolve(bundle, concept_id)` follows `superseded_by` from a deprecated concept to its replacement and returns
+  `None` for a missing target, a cycle, or a deprecated concept with no replacement.
+- `content_hash(body)` is the body hash used by the lock.
+
 ## Configuration
 
 All settings come from `.env` (see `.env.example`).
@@ -253,6 +327,8 @@ All settings come from `.env` (see `.env.example`).
 make test         # unit + integration tests (needs `make up`; the provider is mocked)
 make test-ollama  # smoke test against the real local model
 make lint         # ruff check, ruff format --check, mypy
+make okf-validate # the knowledge bundle against OKF 0.3, with --strict
+make data-bitext  # download the Bitext dataset at its pinned revision into data/raw/bitext/
 make bench-prompt-cache  # 50 streaming requests through the running gateway (`make run`):
                          # projected prompt-cache saving and time to first token
 ```

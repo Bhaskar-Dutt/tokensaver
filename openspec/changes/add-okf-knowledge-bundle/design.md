@@ -83,10 +83,21 @@ Alternatives considered:
 
 - **The tree.** Before writing, the planned tree goes to the reviewer and waits for approval (the skill's rule for
   more than 10 files):
-  - one `procedures/<intent-with-dashes>.md` per intent;
-  - one `policies/<topic>.md` per category whose answers state rules. The expected topics are account,
-    cancellation fees, contact, delivery, feedback, invoices, newsletter, orders, payments, refunds and shipping
-    addresses; a category whose answers state no rule gets no policy.
+  - one `policies/<topic>.md` per category whose answers state rules; a category whose answers state no rule
+    gets no policy;
+  - one `procedures/<intent-with-dashes>.md` per intent whose answers give steps once the rules are taken out.
+    An intent whose answers are only the rule gets no procedure, and the policy cites it instead.
+  - Approved at the checkpoint: 4 policies (`refunds`, `payment-methods`, `delivery`, `customer-support`) and
+    25 procedures; `check_refund_policy` and `contact_customer_service` have no procedure.
+- **Each rule in one place.** A rule (refund eligibility, accepted payment methods, delivery methods and times,
+  support channels and hours) is written only in its policy. A procedure holds steps and, where a step depends on
+  a rule, links to the policy ("see [Refund eligibility](../policies/refunds.md)") instead of restating it, so
+  a later edit to a rule changes one concept and one content hash. A policy cites the intents whose answers state
+  its rule; every procedure of such an intent links to the policy and the policy links back. Other procedures
+  that touch the rule (for example a "contact support" step) link to it too. The bundle test compares sentences:
+  each concept's claim text (decision 7) is lower-cased, stripped of punctuation and split into sentences and
+  list items; a procedure sentence of five or more words fails if it equals a policy sentence or shares at least
+  80% of its distinct words with one (Jaccard).
 - **Frontmatter** (quoted timestamps, as the validator wants):
 
   ```yaml
@@ -107,7 +118,7 @@ Alternatives considered:
 
   The writer writes everything above `generated`. `scripts/okf_stamp.py` then adds `generated` and
   `stale_after` (decision 6), in the same turn, right after the concept is written. A policy lists one source
-  per intent of its category that it draws on. `stale_after` is exactly 90 days after `generated.at`, at the same
+  per intent whose answers state its rule. `stale_after` is exactly 90 days after `generated.at`, at the same
   time and offset. This is the reviewer's review cycle, which is what the okf-generate skill asks for before
   setting `stale_after`.
 - **Body.**
@@ -118,7 +129,7 @@ Alternatives considered:
 - **What may be claimed.** Only what most of an intent's sampled answers agree on. Bitext answers rarely state
   concrete rules: they give values through placeholders such as `{{Order Number}}`, `{{Website URL}}` or
   `{{Customer Support Phone Number}}`. Those placeholders are kept exactly as the answers spell them, so the
-  concept says what the answers say ("call {{Customer Support Phone Number}}"). The concept never replaces them
+  concept says what the answers say (the support policy says "call {{Customer Support Phone Number}}"). The concept never replaces them
   with a value, a fictional store's terms, or a paraphrase that implies a value. Where the answers give no
   specific, the concept states none: no days, fees, amounts, hours or contact details. Any number it does state
   must appear in the cited answers (decision 7).
@@ -227,6 +238,9 @@ Alternatives considered:
     mapped to digits (`fourteen` → `14`, `thirty` → `30`);
   - `one` only when the next word is a unit: minute, hour, day, week, month, year, business, working, dollar or
     percent. Everyday "one of" is not a stated number.
+  - It ignores the inside of placeholders and ordered-list markers at the start of a line (`1. `), in the
+    answers and in concepts alike. In the Bitext answers almost every "1" to "10" is a step number, so counting
+    them would let a concept state any small number unchecked.
 - **`placeholders_in(text) -> set[str]`** returns every `{{...}}` exactly as written.
 - **What is checked in a concept.** The body only, after removing:
   - footnote definition lines (`[^id]: ...`), which hold citations, not claims;
@@ -322,7 +336,8 @@ Alternatives considered:
 |---|---|---|
 | Root index links every concept | `test_root_index_links_every_concept` | `knowledge/` |
 | Bundle passes strict validation | `test_bundle_passes_strict_validation` | `knowledge/`, runs the validator script |
-| Every intent has a procedure | `test_every_intent_has_a_procedure` | `knowledge/`, intent list from `knowledge/log.md`'s recorded revision (see below) |
+| Every intent is covered by one procedure or a policy | `test_every_intent_is_covered_by_one_procedure_or_a_policy` | `knowledge/`, intent list from `knowledge/log.md`'s recorded revision (see below) |
+| A rule is stated in one concept only | `test_a_rule_is_stated_in_one_concept_only` | `knowledge/`: sentence comparison and links (decision 3) |
 | Log records the exact dataset revision | `test_log_records_the_exact_dataset_revision` | `knowledge/` + evidence file |
 | Bundle carries the dataset licence notice | `test_bundle_carries_the_dataset_licence_notice` | `knowledge/index.md`, `knowledge/NOTICE` |
 | The bundle index explains the placeholders | `test_the_bundle_index_explains_the_placeholders` | `knowledge/index.md` body + evidence file: mentions Bitext and "placeholder", has a `{{...}}` example found in the evidence, and contains "store-specific terms" |
@@ -352,7 +367,7 @@ Alternatives considered:
 
 - **The intent list in git.** The intent list must be checkable without the dataset, which is not committed.
   `knowledge/log.md`'s creation entry lists the dataset revision and its 27 intent names. The test reads them
-  from there and checks them against the procedures' sources.
+  from there and checks them against the procedures' and policies' sources.
 - The digest script's core gets its own test (`test_digest_is_reproducible_and_lists_placeholders`).
 - Every fixture test uses `tmp_path` and the `no_network` fixture.
 
@@ -378,7 +393,7 @@ Alternatives considered:
   verifying anything.
 - [Deleting or renaming a verified concept breaks loading] → That is deliberate, so a stale verification is never
   carried over silently. The error names the concept and the exact `tokensaver okf unverify` command to run.
-- [About 35 files is a lot to review] → The reviewer approves the tree first. Concepts are short, every claim has
+- [29 concepts is a lot to review] → The reviewer approves the tree first. Concepts are short, every claim has
   a footnote, and none is usable until verified, so nothing reaches an answer unreviewed.
 - [`stale_after` makes every concept unusable 90 days after writing] → That is the intended review cycle. The
   validator's info message I201 and `is_usable` both show it. Re-verifying after a review sets a new date only if
@@ -397,5 +412,6 @@ Alternatives considered:
 
 ## Open Questions
 
-- The exact policy topics depend on which categories' answers state rules. They are settled when the reviewer
-  approves the tree (decision 3), and that changes no spec or task.
+- Settled at the task 2.1 checkpoint: the reviewer approved 4 policies and 25 procedures, with each rule stated
+  only in its policy (decision 3). The category names in the data are ACCOUNT, CANCEL, CONTACT, DELIVERY,
+  FEEDBACK, INVOICE, ORDER, PAYMENT, REFUND, SHIPPING and SUBSCRIPTION.

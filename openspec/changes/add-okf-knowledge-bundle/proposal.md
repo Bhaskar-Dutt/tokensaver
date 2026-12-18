@@ -15,10 +15,14 @@ change uses to read it, decide whether a concept may be used, follow replacement
   Parquet. It also writes per-intent digests (row counts and sample answers) that the concepts are written from,
   and a small committed evidence file, `tests/fixtures/bitext_evidence.json`: for each intent, every number and
   every `{{...}}` placeholder that appears in any of its answers, with the dataset revision.
-- **The bundle,** `knowledge/`, about 35 concepts:
-  - one `Procedure` per Bitext intent (27) under `procedures/`, for example `procedures/cancel-order.md`;
-  - one `Policy` per category whose answers state rules (about 8 to 10) under `policies/`, for example
-    `policies/refunds.md`;
+- **The bundle,** `knowledge/`, 29 concepts as approved at the planning checkpoint:
+  - a `Procedure` under `procedures/` for each Bitext intent whose answers give steps (25 of the 27), for
+    example `procedures/cancel-order.md`;
+  - a `Policy` under `policies/` for each category whose answers state rules (4: refunds, payment methods,
+    delivery, customer support), for example `policies/refunds.md`;
+  - each rule is stated in one place, its policy. A procedure holds only steps and links to the policy; an
+    intent whose answers are only the rule (`check_refund_policy`, `contact_customer_service`) gets no procedure
+    and is cited by its policy;
   - the final list is checked against the downloaded intents and shown to the reviewer before any concept is
     written.
 - **Concept metadata.** Each concept has `type` (`Policy` or `Procedure`), a one-sentence `description`, `tags`

@@ -1,12 +1,15 @@
-"""`tokensaver` command line: tenant key management."""
+"""`tokensaver` command line: tenant key management and the knowledge-bundle review."""
 
 import argparse
 import asyncio
 import sys
 from collections.abc import Sequence
+from datetime import datetime
+from pathlib import Path
 from typing import TextIO
 
 from tokensaver.db import make_engine, make_sessionmaker
+from tokensaver.okf.verify import IST, VerifyError, unverify_concept, verify_concept
 from tokensaver.settings import Settings, get_settings
 from tokensaver.tenants import (
     PostgresTenantStore,
@@ -37,7 +40,73 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="required for a revoked tenant: rotate its key and make it active again",
     )
+
+    okf = groups.add_parser("okf", help="review the OKF knowledge bundle (interactive)")
+    okf_actions = okf.add_subparsers(dest="action", required=True)
+    verify = okf_actions.add_parser(
+        "verify",
+        help="record that you read a concept and approve it, and lock its body hash",
+    )
+    verify.add_argument(
+        "concept", help="a concept id, such as procedures/cancel-order, or its file"
+    )
+    verify.add_argument(
+        "--by", required=True, help="your name as one word; written as human:<name>"
+    )
+    unverify = okf_actions.add_parser(
+        "unverify",
+        help="remove a concept's verified.lock entry (after a rename or delete, or to withdraw it)",
+    )
+    unverify.add_argument(
+        "concept", help="a concept id, such as procedures/cancel-order"
+    )
+    for command in (verify, unverify):
+        command.add_argument(
+            "--bundle", type=Path, default=Path("knowledge"), help="default: knowledge"
+        )
     return parser
+
+
+def run_okf(
+    args: argparse.Namespace,
+    stdin: TextIO,
+    out: TextIO,
+    err: TextIO,
+    now: datetime | None = None,
+) -> int:
+    """Run `okf verify` or `okf unverify`; only a reviewer at a terminal can confirm them."""
+    if not stdin.isatty():
+        print(
+            f"error: tokensaver okf {args.action} needs an interactive terminal: "
+            "the reviewer confirms by typing the concept id. Nothing was changed.",
+            file=err,
+        )
+        return 1
+
+    def confirm(concept_id: str, details: str) -> bool:
+        print(details, file=out)
+        print(f"Type {concept_id} to confirm: ", end="", file=out, flush=True)
+        return stdin.readline().strip() == concept_id
+
+    try:
+        if args.action == "verify":
+            entry = verify_concept(
+                args.bundle, args.concept, args.by, now or datetime.now(IST), confirm
+            )
+            print(
+                f"Verified as {entry.by} at {entry.at}; locked hash {entry.hash}.",
+                file=out,
+            )
+        else:
+            entry = unverify_concept(args.bundle, args.concept, confirm)
+            print(
+                f"Removed the lock entry (hash {entry.hash}, {entry.by} at {entry.at}).",
+                file=out,
+            )
+    except VerifyError as exc:
+        print(f"error: {exc}", file=err)
+        return 1
+    return 0
 
 
 async def run_tenants(
@@ -92,10 +161,12 @@ async def _run(args: argparse.Namespace, settings: Settings) -> int:
         await engine.dispose()
 
 
-def run(argv: Sequence[str], settings: Settings) -> int:
+def run(argv: Sequence[str], settings: Settings | None = None) -> int:
     args = build_parser().parse_args(argv)
-    return asyncio.run(_run(args, settings))
+    if args.group == "okf":
+        return run_okf(args, sys.stdin, sys.stdout, sys.stderr)
+    return asyncio.run(_run(args, settings or get_settings()))
 
 
 def main() -> None:
-    sys.exit(run(sys.argv[1:], get_settings()))
+    sys.exit(run(sys.argv[1:]))

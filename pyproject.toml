@@ -32,6 +32,7 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "datasets>=5.2.0",
     "mypy>=2.4.1",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
@@ -55,3 +56,8 @@ extend-exclude = ["tools", "notebooks", ".claude"]
 
 [tool.mypy]
 plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+# Dev-only data libraries without type information, imported only by scripts/.
+module = ["datasets", "datasets.*", "pyarrow", "pyarrow.*"]
+ignore_missing_imports = true

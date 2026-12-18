@@ -53,9 +53,18 @@ guardrails, reliability, evals, observability.
 - NEVER write or edit the `verified` field. Only the human reviewer adds it after reading the concept.
 - Links between concepts use normal Markdown links to the file, not wiki links.
 - `make okf-validate` must pass. The validator checks structure only, not truth: groundedness evals check truth.
+- Stamp `generated` and `stale_after` with `uv run python scripts/okf_stamp.py --model <your own model ID> <file>`
+  right after writing a concept. Never write `generated` by hand or guess a model name.
+- Keep Bitext placeholders (`{{Order Number}}`) exactly as the answers spell them. State no number, fee, time or
+  contact detail that the cited answers lack; `tokensaver.okf.unsupported_facts` and the bundle tests check this.
+- State each rule once, in its policy. Procedures hold steps and link to the policy instead of repeating it.
+- NEVER run `tokensaver okf verify` or `tokensaver okf unverify`, and never write `knowledge/verified.lock`.
+  Only the human reviewer does, in their own terminal.
 
 ## RAG rules
 - Retrieve only concepts that are verified, not deprecated, and not past stale_after.
+  "Usable" means `tokensaver.okf.is_usable(concept, now)`: a current `human:` verification whose locked hash in
+  `knowledge/verified.lock` matches the body, status `stable`, and not stale. Drafts are never usable.
 - Follow superseded_by to the replacement concept.
 - Retrieval = BM25 + dense vectors fused with reciprocal rank fusion, then a cross-encoder reranker
   (default cross-encoder/ms-marco-MiniLM-L-6-v2). Low top rerank score -> "I don't know" with no LLM call.
@@ -90,4 +99,6 @@ guardrails, reliability, evals, observability.
 ## Commands
 make up | make up-obs | make down | make db-migrate | make run | make test | make test-ollama | make lint | make okf-validate
 make bench-prompt-cache (needs `make run` and the `bench` tenant's key in TOKENSAVER_API_KEY)
+make data-bitext (download the Bitext dataset at its pinned revision into data/raw/bitext/)
+uv run tokensaver okf verify <concept> --by <name> | uv run tokensaver okf unverify <concept> (reviewer only, interactive)
 make eval-fast (PR suite) | make eval-nightly + Colab judging + make eval-import | make final-eval (once, at the end)

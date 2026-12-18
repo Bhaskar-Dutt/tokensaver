@@ -1,0 +1,9 @@
+TokenSaver support knowledge base: notice
+
+The policies and procedures in this directory are derived from the Bitext customer support dataset,
+bitext/Bitext-customer-support-llm-chatbot-training-dataset, at revision 430d1a89bd93bd1fa23c16f29dd53e73f0087443:
+https://huggingface.co/datasets/bitext/Bitext-customer-support-llm-chatbot-training-dataset/tree/430d1a89bd93bd1fa23c16f29dd53e73f0087443
+
+The dataset is licensed under the Community Data License Agreement - Sharing, Version 1.0
+(CDLA-Sharing-1.0). The concepts derived from it are shared under the same licence:
+https://cdla.dev/sharing-1-0/

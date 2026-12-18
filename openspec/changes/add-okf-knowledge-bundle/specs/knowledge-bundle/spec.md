@@ -9,9 +9,11 @@ when a concept's content has changed.
 ## ADDED Requirements
 
 ### Requirement: Bundle layout and index
-The knowledge base SHALL be an OKF 0.3 bundle in `knowledge/`, with one `Procedure` per Bitext intent under
-`procedures/` and one `Policy` per category with rules under `policies/`. The root `index.md` MUST declare
-`okf_version: "0.3"` and link every concept, and the bundle MUST pass the OKF validator with `--strict`.
+The knowledge base SHALL be an OKF 0.3 bundle in `knowledge/`: a `Procedure` under `procedures/` for each Bitext
+intent whose answers give steps, and a `Policy` under `policies/` per category whose answers state rules. Every
+intent MUST be the source of exactly one procedure or, when it has none, be cited by a policy. The root
+`index.md` MUST declare `okf_version: "0.3"` and link every concept, and the bundle MUST pass the OKF validator
+with `--strict`.
 
 #### Scenario: Root index links every concept
 - **GIVEN** the bundle in `knowledge/`
@@ -24,10 +26,23 @@ The knowledge base SHALL be an OKF 0.3 bundle in `knowledge/`, with one `Procedu
 - **WHEN** `make okf-validate` runs the OKF validator with `--strict`
 - **THEN** it reports no errors and no warnings, and exits with status 0
 
-#### Scenario: Every intent has a procedure
+#### Scenario: Every intent is covered by one procedure or a policy
 - **GIVEN** the bundle in `knowledge/` and the list of Bitext intents recorded at download
 - **WHEN** it is loaded
-- **THEN** each intent is the source of exactly one `Procedure` concept under `procedures/`
+- **THEN** each intent is the source of exactly one `Procedure` under `procedures/`, or of none and then cited by at least one `Policy` under `policies/`
+- **AND** no procedure cites an intent other than its own, and every intent cited anywhere is in the list
+
+### Requirement: Rules stated once
+Each rule the answers state (refund eligibility, accepted payment methods, delivery methods and times, support
+channels and hours) SHALL be stated only in its `Policy`. A `Procedure` MUST hold only steps, MUST NOT repeat a
+sentence of a policy, and MUST link with a relative Markdown link to every policy that cites its intent; that
+policy MUST link back to it.
+
+#### Scenario: A rule is stated in one concept only
+- **GIVEN** the bundle in `knowledge/`
+- **WHEN** the sentences of every procedure are compared with the sentences of every policy
+- **THEN** no procedure sentence repeats a policy sentence, word for word or with at least 80% of its words the same
+- **AND** every procedure whose intent a policy cites links to that policy with a relative Markdown link, and that policy links back to the procedure
 
 ### Requirement: Dataset revision, licence and placeholders
 The root `index.md` SHALL declare the Bitext dataset's licence and explain that values in double braces are
