@@ -1,0 +1,205 @@
+# Tasks
+
+## 1. Settings and price table
+
+- [ ] 1.1 Record the reviewer's check in the `config/prices.yaml` header comment: the 512-token minimum for
+  `claude-sonnet-5-5` and `claude-haiku-5-5` was confirmed on the live Claude prompt-caching docs on 2026-12-18.
+  Add a test in `tests/test_prices.py` asserting, for both models:
+  - `cache_write` = 1.25 × input and `cache_write_1h` = 2 × input;
+  - `cache_read` = 0.05 × input for Sonnet 5.5 and 0.1 × input for Haiku 5.5.
+
+  The current values already satisfy it. Check that the test passes.
+- [ ] 1.2 Add `min_cache_tokens` to both models in `config/prices.yaml`.
+  - Make `ModelPrice` carry `cache_write`, `cache_write_1h` and `min_cache_tokens`, and require all three in the
+    loader.
+  - Check with `tests/test_prices.py`: a model missing any of them raises `PriceTableError`, and that test passes.
+- [ ] 1.3 Add these settings. Startup errors must name the variable.
+  - `PROMPT_CACHE_TTL`: `5m` | `1h`, default `5m`;
+  - `PROMPT_CACHE_SCOPE`: `workspace` | `tenant`, default `workspace`;
+  - `PROMPT_CACHE_TIMEOUT_S`: > 0, default 0.5.
+
+  Add `test_unknown_prompt_cache_ttl_is_rejected` and `test_unknown_prompt_cache_scope_is_rejected`, and check
+  that they pass.
+
+## 2. Accounting: cache-write tokens and prefix hash
+
+- [ ] 2.1 Add migration `0003_prompt_cache_columns`:
+  - add `prefix_hash VARCHAR(64) NULL` and `cache_write_input_tokens INTEGER NOT NULL DEFAULT 0`;
+  - replace `cached_within_input` with `cache_within_input` (cached + write ≤ input);
+  - extend `tokens_not_negative` to the new column.
+
+  Check: `make db-migrate`, `uv run alembic downgrade 0002` and `make db-migrate` again all succeed.
+- [ ] 2.2 Add `prefix_hash` and `cache_write_input_tokens` to `UsageRecord`, `UsageRow` and the ORM model.
+  - `with_usage` takes the cached and write counts from a `CacheProjection` (default: none, so 0/0), never from
+    `prompt_tokens_details`, and clamps them to fit within input tokens.
+  - Extend `projected_cost` with the write term priced by `PROMPT_CACHE_TTL`.
+  - Add these tests, and check they pass:
+    - `test_cache_write_tokens_are_priced_at_the_cache_write_rate_for_the_ttl`;
+    - `test_the_providers_cached_token_report_is_not_used_for_cost`.
+  - Update these existing tests for the new fields:
+    - `test_non_streamed_request_logs_a_complete_row`;
+    - `test_projected_cost_from_the_price_table`;
+    - `test_a_listed_claude_model_is_priced_as_itself`;
+    - `test_unauthenticated_request_is_not_logged`.
+- [ ] 2.3 Store and read the new columns in `PostgresUsageStore`. Add `cache_write_input_tokens` to `DailyUsage`
+  and to the `GET /v1/usage` JSON.
+  - Add `test_cache_write_tokens_are_reported_per_day` (db).
+  - Update `test_daily_totals_for_the_calling_tenant`, `test_days_without_requests_are_reported_as_zeros` and
+    `test_rows_are_grouped_by_utc_day` for the new field.
+  - Check that `make test` passes.
+- [ ] 2.4 Update the README request log table and `/v1/usage` example with `prefix_hash` and
+  `cache_write_input_tokens`. Note that rows from before migration 0003 hold Ollama's cached-token counts. Check
+  that the README example matches the JSON returned in 2.3's test.
+
+## 3. Prompt layout and prefix hash (`src/tokensaver/prompting/`)
+
+- [ ] 3.1 Create `prompting/layout.py`. It builds the provider messages and the stable prefix:
+  - the prefix is the tools, then the leading system and developer messages, then the optional context block as one
+    `system` message;
+  - no client message is moved.
+
+  Add `test_context_block_is_placed_between_the_system_prompt_and_the_conversation` and
+  `test_client_messages_are_never_reordered`, and check that they pass.
+- [ ] 3.2 Create `prompting/prefix.py` with the canonical JSON form and its SHA-256 hash (design decision 2). A
+  request with no tools and no leading system message has no prefix. Add these tests, and check they pass:
+  - `test_a_changed_prefix_gets_a_new_prefix_hash`, which covers one changed character, a changed tool and a changed
+    context block;
+  - `test_a_request_without_a_stable_prefix_has_no_prefix_hash`.
+
+## 4. Projected cache and prefix counts
+
+- [ ] 4.1 Create `prompting/cache.py`:
+  - the `PromptCacheStore` protocol;
+  - `RedisPromptCacheStore` (design decisions 3, 3a and 4):
+    - lookup with `SET key 1 XX PX <ttl> GET`;
+    - mark with `SET key 1 NX PXAT <start + ttl>`;
+    - the scope in the entry key;
+    - 7-day count keys shared by every scope.
+
+  In `tests/fakes.py`, add `InMemoryPromptCacheStore(clock)`, with the same lookup and mark semantics, and
+  `HangingPromptCacheStore`. Add db-marked tests against the real Redis, using millisecond TTLs, and check that
+  they pass. They cover:
+  - a lookup before any mark misses;
+  - a mark then a lookup hits;
+  - a mark with a time already past stores nothing;
+  - `NX` keeps a refreshed entry;
+  - count storage.
+- [ ] 4.2 Implement `PromptCacheProjector`:
+  - the byte-length and `min_cache_tokens` checks;
+  - the prefix count call (`max_tokens=1`, non-stream, spend guard first);
+  - lookup at the start and a `mark_readable()` for later, all within `PROMPT_CACHE_TIMEOUT_S`;
+  - a WARNING with the request id and `prompt_cache_projection_failures_total` += 1 on every failure (lookup,
+    count, mark), the counter held on `PromptCacheMetrics` in `Services`.
+
+  Teach `FakeProvider` to answer prefix-only calls with scripted counts or errors, and to record them apart from
+  real calls. Add these tests, and check they pass:
+  - `test_a_prefix_below_the_minimum_is_never_cached`;
+  - `test_prefix_tokens_are_counted_once_per_prefix`;
+  - `test_a_failed_prefix_count_leaves_the_request_uncached`, which also checks the counter;
+  - `test_workspace_scope_shares_cached_prefixes_across_tenants`;
+  - `test_tenant_scope_keeps_cached_prefixes_apart`.
+
+## 5. Proxy wiring
+
+- [ ] 5.1 Compute the request deadline once in the handler.
+  - Pass it to the projector, `complete()` and `stream_response()`, so the count call and the provider call share
+    `REQUEST_TIMEOUT_S`.
+  - Keep the projection on `UsageRecord` and on `StreamAccounting`.
+  - Mark a write's entry readable when its response starts: in `complete()` once the reply arrives, and in the
+    stream path once the first chunk arrives, before it is forwarded. Never mark it on a failure before that.
+
+  Check: `test_request_timeout_returns_504` and `test_timeout_during_a_stream_ends_it_with_an_error_event` still pass, plus a new test where a slow prefix count and a slow reply together still end in 504 at `REQUEST_TIMEOUT_S`.
+- [ ] 5.2 Wire it into the app:
+  - `create_app(prompt_cache_store=...)` creates one Redis client, shared with the health check, when the store or
+    the checks are not passed in;
+  - `Services.prompt_cache`;
+  - `tests/fakes.running_gateway` passes the in-memory store.
+
+  Check that `make test` passes with no Redis calls from unit tests.
+- [ ] 5.3 Add these tests through the gateway, and check they pass. Time is moved with the fake clock passed to
+  `running_gateway` and `InMemoryPromptCacheStore`, never with real sleeps. Concurrency uses a `FakeProvider` step
+  that holds its response on an `anyio.Event`.
+  - `test_two_requests_with_the_same_prefix_report_the_same_prefix_hash_and_cached_prefix_tokens_on_the_second`;
+  - `test_projected_cost_uses_cache_read_for_cached_prefix_tokens`;
+  - `test_cache_entry_expires_after_ttl_from_request_start`: written by a request starting at t0, a request
+    starting at t0 + TTL + 1 s is projected as a write;
+  - `test_cache_read_refreshes_ttl`: read at t0 + 4 min with a 5 min TTL, a request at t0 + 8 min is still a read;
+  - `test_two_simultaneous_first_requests_are_both_projected_as_cache_writes`;
+  - `test_a_failed_request_does_not_make_its_prefix_cached`;
+  - `test_stream_failing_after_first_chunk_still_marks_prefix`: the response had started, so Claude would have
+    written the cache, and the next request is a read;
+  - `test_unreachable_prompt_cache_store_leaves_the_request_uncached`, which uses `HangingPromptCacheStore`,
+    expects a response within 1 s and checks the counter;
+  - a streaming test showing that an interrupted stream's estimated row keeps the projection, clamped.
+- [ ] 5.4 Add a "Prompt caching" section to the README. It covers:
+  - the stable-prefix rule for clients (put fixed instructions first);
+  - what is projected, and the write and read pricing at the `PROMPT_CACHE_TTL` rate;
+  - when an entry becomes readable (once the first response starts), so simultaneous first requests are all
+    writes;
+  - `PROMPT_CACHE_SCOPE`, noting that real Claude caches are isolated per organization and per workspace;
+  - the `prompt_cache_projection_failures_total` counter next to `usage_write_timeouts_total`;
+  - the 512-token minimum;
+  - the extra prefix count call on a new prefix;
+  - the label "projected cost at Claude list prices".
+
+  Check that the section's numbers match the spec's worked example.
+
+## 6. Ollama keep-alive
+
+- [ ] 6.1 Add the `OLLAMA_KEEP_ALIVE` setting (default `30m`). Accept integer seconds or Go-style durations;
+  anything else is a startup error naming the variable. Add `test_invalid_keep_alive_is_rejected_at_startup` and
+  check that it passes.
+- [ ] 6.2 Make `OllamaProvider` set `keep_alive` in `extra_body` on every chat, stream and prefix count call,
+  overwriting a client value. Add these tests, and check they pass:
+  - `test_ollama_calls_keep_the_model_loaded`;
+  - `test_client_keep_alive_is_replaced_by_the_gateway_setting`.
+
+  Also extend the ollama-marked test to check `/api/ps` shows an expiry about `OLLAMA_KEEP_ALIVE` ahead, and check
+  that `make test-ollama` passes.
+
+## 7. Benchmark
+
+- [ ] 7.1 Add the benchmark inputs:
+  - `scripts/bench_prompt_cache/system_prompt.md`: a synthetic support policy of at least 512 tokens;
+  - `scripts/bench_prompt_cache/questions.txt`: synthetic questions.
+
+  Nothing may be read from `data/`. Check: one prefix count call through the running gateway reports at least 512
+  prompt tokens.
+- [ ] 7.2 Add `scripts/bench_prompt_cache.py`:
+  - `run_benchmark(send, fetch_rows, n=50)`: streaming requests with `max_tokens=32`, client-side time to first
+    token, collecting `X-Request-ID`;
+  - read the rows from PostgreSQL;
+  - print the projected cost with and without caching, the saving, and the time to first token (first, median,
+    p95), all labelled "projected cost at Claude list prices";
+  - add `make bench-prompt-cache`.
+
+  Add `test_benchmark_prints_projected_saving_and_time_to_first_token` against the in-process gateway, and check
+  that it passes.
+
+## 8. Real-stack check
+
+- [ ] 8.1 Run the real stack: `make up`, `make db-migrate`, `make run`. Then send two requests with the dev tenant
+  that share a long system prompt. Check in `request_log` that both rows have the same `prefix_hash`, the first
+  has write tokens, the second has cached tokens, and the costs match the price table. Do not print the tenant
+  key.
+- [ ] 8.2 Run `make bench-prompt-cache` with 50 requests, and record its printed saving and time to first token in
+  the archive notes. Stop the server started for this.
+
+## 9. Done
+
+- [ ] 9.1 Tests pass (`make test`), and every one of the 33 scenarios in this change's delta specs has a test of
+  the same name.
+- [ ] 9.2 `make lint` passes (ruff, format check, and mypy on `src`, `tests` and `scripts`).
+- [ ] 9.3 The evals for this change pass. No eval suite exists until `add-eval-harness`. Every scenario here is
+  covered by pytest, and the benchmark in 8.2 measures the saving, so this is satisfied by 9.1 and 8.2. Record
+  that in the archive notes.
+- [ ] 9.4 Docs updated:
+  - `README.md`: prompt caching, request log columns, `/v1/usage` field, keep-alive;
+  - `CLAUDE.md`: add `make bench-prompt-cache` to Commands;
+  - `.env.example`: `PROMPT_CACHE_TTL`, `PROMPT_CACHE_SCOPE`, `PROMPT_CACHE_TIMEOUT_S`, `OLLAMA_KEEP_ALIVE`.
+
+## Workflow follow-up
+
+- Human review of the proposal, then `/opsx:apply`, `/opsx:verify`, `/opsx:archive`.
+- `add-okf-knowledge-bundle` and `add-grounded-answers` fill the context-block slot. `add-model-router` must expect
+  a model switch to evict the loaded model despite `keep_alive`.
