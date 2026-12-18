@@ -17,6 +17,7 @@ from tests.fakes import (
     FakeProvider,
     Gateway,
     HangingPromptCacheStore,
+    InMemoryPromptCacheStore,
     PaidFakeProvider,
     Reply,
     make_settings,
@@ -217,6 +218,44 @@ async def test_cache_entry_expires_after_ttl_from_request_start() -> None:
         await send(gw, ask("starts at t0 + TTL + 1 s"))
 
     assert cache_counts(gw) == [(0, 600), (0, 600)]
+
+
+class SlowPrefixCount(FakeProvider):
+    """A provider whose prefix-only call takes `seconds` on the fake clock."""
+
+    def __init__(self, clock: FakeClock, seconds: float) -> None:
+        super().__init__(Reply(usage=USAGE))
+        self._clock = clock
+        self._seconds = seconds
+
+    async def measure_prompt_tokens(self, request: ChatCompletionRequest) -> int:
+        self._clock.advance(self._seconds)
+        return await super().measure_prompt_tokens(request)
+
+
+def epoch_ms(clock: FakeClock) -> int:
+    return int(clock().timestamp() * 1000)
+
+
+async def test_a_slow_prefix_count_reads_the_entry_as_it_was_at_request_start() -> None:
+    clock = FakeClock()
+    store = InMemoryPromptCacheStore(clock)
+    slow = SlowPrefixCount(clock, seconds=5)
+    async with running_gateway(slow, clock=clock, prompt_cache=store) as gw:
+        await send(gw, ask("t0"))  # a write: the entry lives until t0 + 5 min
+        store.counts.clear()  # the stored count is lost: the next request counts again
+        clock.advance(5 * 60 - 5 - 1)
+        started = epoch_ms(clock)
+        # Starts 1 s before the entry expires; its 5 s count ends after the expiry.
+        await send(gw, ask("t0 + 4 min 59 s"))
+        (expiry,) = store.entries.values()
+        clock.advance(5 * 60 - 5 + 1)
+        await send(gw, ask("1 s after the refreshed entry expires"))
+
+    assert cache_counts(gw) == [(0, 600), (600, 0), (0, 600)]
+    # The read restarted the lifetime from its request's start, not from the count's end.
+    assert expiry == started + 5 * 60 * 1000
+    assert len(slow.prefix_calls) == 2
 
 
 async def test_a_one_hour_ttl_keeps_the_entry_past_five_minutes() -> None:

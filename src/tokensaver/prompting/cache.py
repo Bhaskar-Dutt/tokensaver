@@ -154,22 +154,28 @@ class PromptCacheProjector:
         # expected, not a failure, so nothing is logged or counted.
         if not prefix.messages:
             return uncached
+        key = self._entry_key(tenant_id, price.model, prefix.hash)
         try:
-            tokens = await self._prefix_tokens(request_id, model, prefix, count_prefix)
-            if tokens < price.min_cache_tokens:
-                return uncached
-            key = self._entry_key(tenant_id, price.model, prefix.hash)
+            # Look up before counting: a first count can take seconds, and what Claude would
+            # see is the entry as it was when the request started. Only prefixes at or above
+            # the minimum are ever marked, so a smaller one finds nothing here and changes
+            # nothing. A read restarts the lifetime from the request's start.
             read = await self._call(
-                "lookup", request_id, self._store.lookup(key, self._ttl_ms)
+                "lookup",
+                request_id,
+                self._store.lookup(key, self._remaining_ms(started)),
             )
+            tokens = await self._prefix_tokens(request_id, model, prefix, count_prefix)
         except _Failed:
+            return uncached
+        if tokens < price.min_cache_tokens:
             return uncached
         if read:
             return PromptProjection(CacheProjection(prefix.hash, cached_tokens=tokens))
 
         async def mark() -> None:
             # The entry lives TTL from the start of the writing request.
-            remaining = started + self._ttl_ms - self._now_ms()
+            remaining = self._remaining_ms(started)
             if remaining <= 0:
                 return  # expired before the response started: the next request writes
             try:
@@ -227,6 +233,10 @@ class PromptCacheProjector:
     def _entry_key(self, tenant_id: int, stand_in: str, prefix_hash: str) -> str:
         scope = "workspace" if self._scope == "workspace" else f"tenant:{tenant_id}"
         return f"{KEY_PREFIX}:entry:{scope}:{stand_in}:{prefix_hash}"
+
+    def _remaining_ms(self, started: int) -> int:
+        """What is left of a lifetime of `PROMPT_CACHE_TTL` from `started`."""
+        return started + self._ttl_ms - self._now_ms()
 
     def _now_ms(self) -> int:
         return int(self._clock().timestamp() * 1000)

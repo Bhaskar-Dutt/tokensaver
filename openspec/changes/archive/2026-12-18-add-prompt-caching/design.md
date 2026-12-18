@@ -79,8 +79,11 @@ scope).
 - **Key:** `tokensaver:prompt-cache:entry:<scope>:<stand-in model>:<prefix hash>`. `<scope>` is `workspace`, or
   `tenant:<tenant id>` when `PROMPT_CACHE_SCOPE=tenant` (decision 3a). Only the hash is stored; no prompt text goes
   into Redis.
-- **Lookup when the request starts:** `SET key 1 XX PX <ttl ms> GET`. `XX` changes only an entry that already
-  exists.
+- **Lookup when the request starts:** `SET key 1 XX PX <remaining> GET`, with `<remaining>` as for the mark below.
+  `XX` changes only an entry that already exists. The lookup runs before the prefix count (decision 4), so a
+  count that takes seconds cannot let an entry expire that was readable when the request started. A prefix below
+  the minimum is never marked, so its lookup finds nothing and changes nothing. (Before verify, the lookup ran after
+  the count and passed the full TTL.)
   - A value back means **read**: the entry was readable, and its lifetime now restarts from this request's start.
   - Nothing back means **write**: nothing is stored yet.
 - **Mark when the response starts:** a request projected as a write runs `SET key 1 NX PX <remaining>` when its
@@ -144,8 +147,11 @@ gateway would call Claude, and only hashes are shared.
   - it is never logged as a request: Claude would not make it.
 - **First request.** It runs the count call before the real call. That call also loads the prefix into Ollama's
   own cache, so the real call reuses it and the total latency stays about the same as today's cold request.
-- **On failure** (provider error, timeout or spend guard), the request is served uncached, with a WARNING and the
-  request id. Nothing is stored, so the next request tries again.
+- **On failure** (provider error or timeout), the request is served uncached, with a WARNING and the request id.
+  Nothing is stored, so the next request tries again. A spend-guard refusal propagates: the request is refused like
+  any other provider call, without a WARNING. If the lookup finds an entry but the prefix count then fails, the row
+  is recorded as uncached (0/0, WARNING) while the entry's lifetime is still refreshed. This matches Claude, which
+  would have read the cache, and keeps projected cost conservative.
 
 Alternatives considered:
 - Ollama `/api/tokenize`: not available in 0.40.22.
@@ -162,12 +168,15 @@ requires it for every model, and `ModelPrice` gains `cache_write`, `cache_write_
 
 ### 6. Accounting
 
-- **Record.** `UsageRecord` gains `prefix_hash` and `cache_write_input_tokens`.
+- **Record.** `UsageRecord` gains one field, `cache: CacheProjection | None`, holding the prefix hash and the
+  projection's cached-prefix and cache-write tokens. The log row stores them as `prefix_hash`,
+  `cached_input_tokens` and `cache_write_input_tokens`.
 - **Applying the projection.** `with_usage` takes input and output from the provider and the cached and write
   counts from the projection, never from `prompt_tokens_details`. They are clamped: cached ≤ input and
   write ≤ input − cached. The clamp matters for estimated rows after a disconnect, whose input is
   ceil(chars / 3.5) of the messages.
-- **Cost.** `projected_cost(price, input, cached, write, output, ttl, cache_hit)` returns
+- **Cost.** `projected_cost(price, input, cached, output, *, cache_write_input_tokens=0, ttl="5m",
+  cache_hit=False)` returns
   (input − cached − write) × input + cached × cache_read + write × (cache_write or cache_write_1h) +
   output × output, per million tokens. A semantic-cache hit still costs 0.
 - **Migration `0003_prompt_cache_columns`:**
@@ -184,7 +193,7 @@ requires it for every model, and `ModelPrice` gains `cache_write`, `cache_write_
 - **Order in the handler:**
   1. `prepare` the request;
   2. build the layout;
-  3. project the cache (count the prefix if needed, then look up the entry);
+  3. project the cache (look up the entry, then count the prefix if needed);
   4. call the provider;
   5. when a request projected as a write gets its response started (reply received, or first stream chunk),
      mark the entry readable;
@@ -196,8 +205,8 @@ requires it for every model, and `ModelPrice` gains `cache_write`, `cache_write_
   count call and the provider call share it, so a cold count cannot push the request past `REQUEST_TIMEOUT_S`.
   `complete()` and `stream_response()` take that deadline instead of starting their own.
 - **Failures:**
-  - **Redis.** Redis calls run inside `anyio.move_on_after(PROMPT_CACHE_TIMEOUT_S)` (default 0.5 s, not
-    shielded: a cancelled request needs no projection). A timeout or a Redis error during the lookup gives a
+  - **Redis.** Redis calls run inside `asyncio.timeout(PROMPT_CACHE_TIMEOUT_S)` (default 0.5 s, not shielded: a
+    cancelled request needs no projection). A timeout or a Redis error during the lookup gives a
     projection with the hash, 0 cached and 0 write. A failure while marking leaves the request's own projection
     as it was, and the next request simply writes again.
   - **Counter.** Every failure (lookup, prefix count, mark) logs a WARNING with the request id and increments
@@ -232,7 +241,7 @@ requires it for every model, and `ModelPrice` gains `cache_write`, `cache_write_
 - **Test doubles in `tests/fakes.py`:**
   - `InMemoryPromptCacheStore(clock)`, whose minute-level scenarios move a fake clock;
   - `HangingPromptCacheStore`;
-  - a `FakeProvider` step that holds its response on an `anyio.Event` until the test releases it, so the
+  - a `FakeProvider` step that holds its response on an `asyncio.Event` until the test releases it, so the
     simultaneous-requests scenario needs no sleeps;
   - `FakeProvider` learns to answer prefix-only calls with a scripted token count or error, and records them
     apart from real calls.

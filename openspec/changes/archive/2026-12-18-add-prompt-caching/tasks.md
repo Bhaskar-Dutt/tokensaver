@@ -71,7 +71,7 @@
 - [x] 4.1 Create `prompting/cache.py`:
   - the `PromptCacheStore` protocol;
   - `RedisPromptCacheStore` (design decisions 3, 3a and 4):
-    - lookup with `SET key 1 XX PX <ttl> GET`;
+    - lookup with `SET key 1 XX PX <remaining> GET`, the TTL left from the request's start;
     - mark with `SET key 1 NX PX <start + ttl - now>` (design decision 3);
     - the scope in the entry key;
     - 7-day count keys shared by every scope.
@@ -118,7 +118,7 @@
   Check that `make test` passes with no Redis calls from unit tests.
 - [x] 5.3 Add these tests through the gateway, and check they pass. Time is moved with the fake clock passed to
   `running_gateway` and `InMemoryPromptCacheStore`, never with real sleeps. Concurrency uses a `FakeProvider` step
-  that holds its response on an `anyio.Event`.
+  that holds its response on an `asyncio.Event`.
   - `test_two_requests_with_the_same_prefix_report_the_same_prefix_hash_and_cached_prefix_tokens_on_the_second`;
   - `test_projected_cost_uses_cache_read_for_cached_prefix_tokens`;
   - `test_cache_entry_expires_after_ttl_from_request_start`: written by a request starting at t0, a request
@@ -230,9 +230,22 @@
     projected costs at Claude list prices.
   - Time to first token: 0.696 s for the first request (this includes the prefix count call; the model was
     already loaded), and median 0.120 s, p95 0.142 s for the other 49.
-- Evals (10.3): no eval suite exists until `add-eval-harness`. All 33 scenarios in this change's delta specs are
+- Evals (10.3): no eval suite exists until `add-eval-harness`. All 35 scenarios in this change's delta specs are
   covered by pytest tests of the same name, and 8.2 measures the saving.
 - Changed during apply:
   - The benchmark inputs moved to `scripts/bench_prompt_cache_inputs/`. A folder with the script's own name made
     mypy resolve `scripts.bench_prompt_cache` to the folder. `scripts/__init__.py` was added for the same reason.
   - Marking an entry readable uses `SET … NX PX <remaining>` instead of `PXAT` (design decision 3).
+- Follow-ups after apply (group 9), 2026-12-18:
+  - 9.1: a stable prefix of tools alone is not counted; the request is served uncached with its hash, with no
+    provider call, no WARNING and no failure count.
+  - 9.2: the benchmark runs only as its own tenant (`BENCH_TENANT`, default `bench`) and refuses any other key
+    before sending.
+  - 9.3: 8.1 and 8.2 were measured as tenant `dev`, before 9.2. Their 52 rows (prefix hash `c74e1f6d…`) were
+    deleted on 2026-12-18 with a count-checked DELETE; the dev tenant's 3 earlier rows remain.
+- Changed after verify:
+  - The lookup now runs before the prefix count and refreshes the entry to `PROMPT_CACHE_TTL` from the request's
+    start (`PX <remaining>`), so a slow count cannot turn a read into a write (design decision 3,
+    `test_a_slow_prefix_count_reads_the_entry_as_it_was_at_request_start`).
+  - Design decisions 4, 6, 7 and 9 now match the code (spend-guard refusals, `UsageRecord.cache`,
+    `projected_cost`'s keyword arguments, `asyncio.timeout`, `asyncio.Event`).
