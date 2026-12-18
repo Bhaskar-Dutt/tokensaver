@@ -123,6 +123,7 @@ async def test_daily_totals_for_the_calling_tenant(reporting: Any) -> None:
             "estimated_requests": 0,
             "input_tokens": 10,
             "cached_input_tokens": 0,
+            "cache_write_input_tokens": 0,
             "output_tokens": 3,
             "projected_cost_usd": pytest.approx(0.00005),
         },
@@ -132,6 +133,7 @@ async def test_daily_totals_for_the_calling_tenant(reporting: Any) -> None:
             "estimated_requests": 1,
             "input_tokens": 10,
             "cached_input_tokens": 0,
+            "cache_write_input_tokens": 0,
             "output_tokens": 5,
             "projected_cost_usd": pytest.approx(0.00007),
         },
@@ -141,6 +143,7 @@ async def test_daily_totals_for_the_calling_tenant(reporting: Any) -> None:
         "estimated_requests": 1,
         "input_tokens": 20,
         "cached_input_tokens": 0,
+        "cache_write_input_tokens": 0,
         "output_tokens": 8,
         "projected_cost_usd": pytest.approx(0.00012),
     }
@@ -161,6 +164,7 @@ async def test_days_without_requests_are_reported_as_zeros(reporting: Any) -> No
         "estimated_requests": 0,
         "input_tokens": 0,
         "cached_input_tokens": 0,
+        "cache_write_input_tokens": 0,
         "output_tokens": 0,
         "projected_cost_usd": 0,
     }
@@ -262,3 +266,31 @@ async def test_invalid_date_range_is_rejected(
     assert response.status_code == 400
     error = response.json()["error"]
     assert (error["type"], error["param"]) == ("invalid_request_error", param)
+
+
+async def test_cache_write_tokens_are_reported_per_day(reporting: Any) -> None:
+    async with reporting() as r:
+        await r.log(
+            "dev",
+            at("2026-12-14"),
+            input_tokens=632,
+            cache_write_input_tokens=600,
+            prefix_hash="a" * 64,
+        )
+        await r.log(
+            "dev",
+            at("2026-12-14", "12:01:00+00:00"),
+            input_tokens=632,
+            cached_input_tokens=600,
+            prefix_hash="a" * 64,
+        )
+        response = await r.client.get(
+            URL, params={"from": "2026-12-14", "to": "2026-12-14"}, headers=r.auth()
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    (day,) = body["days"]
+    for totals in (day, body["total"]):
+        assert totals["cache_write_input_tokens"] == 600
+        assert totals["cached_input_tokens"] == 600

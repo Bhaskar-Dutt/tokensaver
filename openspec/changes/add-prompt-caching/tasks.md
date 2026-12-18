@@ -2,18 +2,18 @@
 
 ## 1. Settings and price table
 
-- [ ] 1.1 Record the reviewer's check in the `config/prices.yaml` header comment: the 512-token minimum for
+- [x] 1.1 Record the reviewer's check in the `config/prices.yaml` header comment: the 512-token minimum for
   `claude-sonnet-5-5` and `claude-haiku-5-5` was confirmed on the live Claude prompt-caching docs on 2026-12-18.
   Add a test in `tests/test_prices.py` asserting, for both models:
   - `cache_write` = 1.25 × input and `cache_write_1h` = 2 × input;
   - `cache_read` = 0.05 × input for Sonnet 5.5 and 0.1 × input for Haiku 5.5.
 
   The current values already satisfy it. Check that the test passes.
-- [ ] 1.2 Add `min_cache_tokens` to both models in `config/prices.yaml`.
+- [x] 1.2 Add `min_cache_tokens` to both models in `config/prices.yaml`.
   - Make `ModelPrice` carry `cache_write`, `cache_write_1h` and `min_cache_tokens`, and require all three in the
     loader.
   - Check with `tests/test_prices.py`: a model missing any of them raises `PriceTableError`, and that test passes.
-- [ ] 1.3 Add these settings. Startup errors must name the variable.
+- [x] 1.3 Add these settings. Startup errors must name the variable.
   - `PROMPT_CACHE_TTL`: `5m` | `1h`, default `5m`;
   - `PROMPT_CACHE_SCOPE`: `workspace` | `tenant`, default `workspace`;
   - `PROMPT_CACHE_TIMEOUT_S`: > 0, default 0.5.
@@ -23,13 +23,13 @@
 
 ## 2. Accounting: cache-write tokens and prefix hash
 
-- [ ] 2.1 Add migration `0003_prompt_cache_columns`:
+- [x] 2.1 Add migration `0003_prompt_cache_columns`:
   - add `prefix_hash VARCHAR(64) NULL` and `cache_write_input_tokens INTEGER NOT NULL DEFAULT 0`;
   - replace `cached_within_input` with `cache_within_input` (cached + write ≤ input);
   - extend `tokens_not_negative` to the new column.
 
   Check: `make db-migrate`, `uv run alembic downgrade 0002` and `make db-migrate` again all succeed.
-- [ ] 2.2 Add `prefix_hash` and `cache_write_input_tokens` to `UsageRecord`, `UsageRow` and the ORM model.
+- [x] 2.2 Add `prefix_hash` and `cache_write_input_tokens` to `UsageRecord`, `UsageRow` and the ORM model.
   - `with_usage` takes the cached and write counts from a `CacheProjection` (default: none, so 0/0), never from
     `prompt_tokens_details`, and clamps them to fit within input tokens.
   - Extend `projected_cost` with the write term priced by `PROMPT_CACHE_TTL`.
@@ -41,26 +41,26 @@
     - `test_projected_cost_from_the_price_table`;
     - `test_a_listed_claude_model_is_priced_as_itself`;
     - `test_unauthenticated_request_is_not_logged`.
-- [ ] 2.3 Store and read the new columns in `PostgresUsageStore`. Add `cache_write_input_tokens` to `DailyUsage`
+- [x] 2.3 Store and read the new columns in `PostgresUsageStore`. Add `cache_write_input_tokens` to `DailyUsage`
   and to the `GET /v1/usage` JSON.
   - Add `test_cache_write_tokens_are_reported_per_day` (db).
   - Update `test_daily_totals_for_the_calling_tenant`, `test_days_without_requests_are_reported_as_zeros` and
     `test_rows_are_grouped_by_utc_day` for the new field.
   - Check that `make test` passes.
-- [ ] 2.4 Update the README request log table and `/v1/usage` example with `prefix_hash` and
+- [x] 2.4 Update the README request log table and `/v1/usage` example with `prefix_hash` and
   `cache_write_input_tokens`. Note that rows from before migration 0003 hold Ollama's cached-token counts. Check
   that the README example matches the JSON returned in 2.3's test.
 
 ## 3. Prompt layout and prefix hash (`src/tokensaver/prompting/`)
 
-- [ ] 3.1 Create `prompting/layout.py`. It builds the provider messages and the stable prefix:
+- [x] 3.1 Create `prompting/layout.py`. It builds the provider messages and the stable prefix:
   - the prefix is the tools, then the leading system and developer messages, then the optional context block as one
     `system` message;
   - no client message is moved.
 
   Add `test_context_block_is_placed_between_the_system_prompt_and_the_conversation` and
   `test_client_messages_are_never_reordered`, and check that they pass.
-- [ ] 3.2 Create `prompting/prefix.py` with the canonical JSON form and its SHA-256 hash (design decision 2). A
+- [x] 3.2 Create `prompting/prefix.py` with the canonical JSON form and its SHA-256 hash (design decision 2). A
   request with no tools and no leading system message has no prefix. Add these tests, and check they pass:
   - `test_a_changed_prefix_gets_a_new_prefix_hash`, which covers one changed character, a changed tool and a changed
     context block;
@@ -68,11 +68,11 @@
 
 ## 4. Projected cache and prefix counts
 
-- [ ] 4.1 Create `prompting/cache.py`:
+- [x] 4.1 Create `prompting/cache.py`:
   - the `PromptCacheStore` protocol;
   - `RedisPromptCacheStore` (design decisions 3, 3a and 4):
     - lookup with `SET key 1 XX PX <ttl> GET`;
-    - mark with `SET key 1 NX PXAT <start + ttl>`;
+    - mark with `SET key 1 NX PX <start + ttl - now>` (design decision 3);
     - the scope in the entry key;
     - 7-day count keys shared by every scope.
 
@@ -84,7 +84,7 @@
   - a mark with a time already past stores nothing;
   - `NX` keeps a refreshed entry;
   - count storage.
-- [ ] 4.2 Implement `PromptCacheProjector`:
+- [x] 4.2 Implement `PromptCacheProjector`:
   - the byte-length and `min_cache_tokens` checks;
   - the prefix count call (`max_tokens=1`, non-stream, spend guard first);
   - lookup at the start and a `mark_readable()` for later, all within `PROMPT_CACHE_TIMEOUT_S`;
@@ -101,7 +101,7 @@
 
 ## 5. Proxy wiring
 
-- [ ] 5.1 Compute the request deadline once in the handler.
+- [x] 5.1 Compute the request deadline once in the handler.
   - Pass it to the projector, `complete()` and `stream_response()`, so the count call and the provider call share
     `REQUEST_TIMEOUT_S`.
   - Keep the projection on `UsageRecord` and on `StreamAccounting`.
@@ -109,14 +109,14 @@
     stream path once the first chunk arrives, before it is forwarded. Never mark it on a failure before that.
 
   Check: `test_request_timeout_returns_504` and `test_timeout_during_a_stream_ends_it_with_an_error_event` still pass, plus a new test where a slow prefix count and a slow reply together still end in 504 at `REQUEST_TIMEOUT_S`.
-- [ ] 5.2 Wire it into the app:
+- [x] 5.2 Wire it into the app:
   - `create_app(prompt_cache_store=...)` creates one Redis client, shared with the health check, when the store or
     the checks are not passed in;
   - `Services.prompt_cache`;
   - `tests/fakes.running_gateway` passes the in-memory store.
 
   Check that `make test` passes with no Redis calls from unit tests.
-- [ ] 5.3 Add these tests through the gateway, and check they pass. Time is moved with the fake clock passed to
+- [x] 5.3 Add these tests through the gateway, and check they pass. Time is moved with the fake clock passed to
   `running_gateway` and `InMemoryPromptCacheStore`, never with real sleeps. Concurrency uses a `FakeProvider` step
   that holds its response on an `anyio.Event`.
   - `test_two_requests_with_the_same_prefix_report_the_same_prefix_hash_and_cached_prefix_tokens_on_the_second`;
@@ -131,7 +131,7 @@
   - `test_unreachable_prompt_cache_store_leaves_the_request_uncached`, which uses `HangingPromptCacheStore`,
     expects a response within 1 s and checks the counter;
   - a streaming test showing that an interrupted stream's estimated row keeps the projection, clamped.
-- [ ] 5.4 Add a "Prompt caching" section to the README. It covers:
+- [x] 5.4 Add a "Prompt caching" section to the README. It covers:
   - the stable-prefix rule for clients (put fixed instructions first);
   - what is projected, and the write and read pricing at the `PROMPT_CACHE_TTL` rate;
   - when an entry becomes readable (once the first response starts), so simultaneous first requests are all
@@ -146,10 +146,10 @@
 
 ## 6. Ollama keep-alive
 
-- [ ] 6.1 Add the `OLLAMA_KEEP_ALIVE` setting (default `30m`). Accept integer seconds or Go-style durations;
+- [x] 6.1 Add the `OLLAMA_KEEP_ALIVE` setting (default `30m`). Accept integer seconds or Go-style durations;
   anything else is a startup error naming the variable. Add `test_invalid_keep_alive_is_rejected_at_startup` and
   check that it passes.
-- [ ] 6.2 Make `OllamaProvider` set `keep_alive` in `extra_body` on every chat, stream and prefix count call,
+- [x] 6.2 Make `OllamaProvider` set `keep_alive` in `extra_body` on every chat, stream and prefix count call,
   overwriting a client value. Add these tests, and check they pass:
   - `test_ollama_calls_keep_the_model_loaded`;
   - `test_client_keep_alive_is_replaced_by_the_gateway_setting`.
@@ -159,13 +159,13 @@
 
 ## 7. Benchmark
 
-- [ ] 7.1 Add the benchmark inputs:
-  - `scripts/bench_prompt_cache/system_prompt.md`: a synthetic support policy of at least 512 tokens;
-  - `scripts/bench_prompt_cache/questions.txt`: synthetic questions.
+- [x] 7.1 Add the benchmark inputs:
+  - `scripts/bench_prompt_cache_inputs/system_prompt.md`: a synthetic support policy of at least 512 tokens;
+  - `scripts/bench_prompt_cache_inputs/questions.txt`: synthetic questions.
 
   Nothing may be read from `data/`. Check: one prefix count call through the running gateway reports at least 512
   prompt tokens.
-- [ ] 7.2 Add `scripts/bench_prompt_cache.py`:
+- [x] 7.2 Add `scripts/bench_prompt_cache.py`:
   - `run_benchmark(send, fetch_rows, n=50)`: streaming requests with `max_tokens=32`, client-side time to first
     token, collecting `X-Request-ID`;
   - read the rows from PostgreSQL;
@@ -178,22 +178,33 @@
 
 ## 8. Real-stack check
 
-- [ ] 8.1 Run the real stack: `make up`, `make db-migrate`, `make run`. Then send two requests with the dev tenant
+- [x] 8.1 Run the real stack: `make up`, `make db-migrate`, `make run`. Then send two requests with the dev tenant
   that share a long system prompt. Check in `request_log` that both rows have the same `prefix_hash`, the first
   has write tokens, the second has cached tokens, and the costs match the price table. Do not print the tenant
   key.
-- [ ] 8.2 Run `make bench-prompt-cache` with 50 requests, and record its printed saving and time to first token in
+- [x] 8.2 Run `make bench-prompt-cache` with 50 requests, and record its printed saving and time to first token in
   the archive notes. Stop the server started for this.
 
-## 9. Done
+## 9. Follow-ups after apply
 
-- [ ] 9.1 Tests pass (`make test`), and every one of the 33 scenarios in this change's delta specs has a test of
+- [x] 9.1 Skip the prefix count quietly for a stable prefix without messages (tools only): served uncached with
+  its hash, no provider call, no WARNING, no failure count. Add `test_a_prefix_without_messages_is_not_counted`,
+  check that it passes, and check that removing the check makes it fail.
+- [x] 9.2 Make the benchmark run only as its own tenant (`BENCH_TENANT`, default `bench`), refusing any other key
+  before sending. Add `test_benchmark_refuses_a_key_of_another_tenant` and check that it passes. Document it in
+  README, CLAUDE.md and `.env.example`.
+- [x] 9.3 Delete the 52 rows that tasks 8.1 and 8.2 wrote under the dev tenant, after the reviewer has approved
+  the exact DELETE statement. Check that the dev tenant's other rows are unchanged.
+
+## 10. Done
+
+- [x] 10.1 Tests pass (`make test`), and every one of the 35 scenarios in this change's delta specs has a test of
   the same name.
-- [ ] 9.2 `make lint` passes (ruff, format check, and mypy on `src`, `tests` and `scripts`).
-- [ ] 9.3 The evals for this change pass. No eval suite exists until `add-eval-harness`. Every scenario here is
-  covered by pytest, and the benchmark in 8.2 measures the saving, so this is satisfied by 9.1 and 8.2. Record
+- [x] 10.2 `make lint` passes (ruff, format check, and mypy on `src`, `tests` and `scripts`).
+- [x] 10.3 The evals for this change pass. No eval suite exists until `add-eval-harness`. Every scenario here is
+  covered by pytest, and the benchmark in 8.2 measures the saving, so this is satisfied by 10.1 and 8.2. Record
   that in the archive notes.
-- [ ] 9.4 Docs updated:
+- [x] 10.4 Docs updated:
   - `README.md`: prompt caching, request log columns, `/v1/usage` field, keep-alive;
   - `CLAUDE.md`: add `make bench-prompt-cache` to Commands;
   - `.env.example`: `PROMPT_CACHE_TTL`, `PROMPT_CACHE_SCOPE`, `PROMPT_CACHE_TIMEOUT_S`, `OLLAMA_KEEP_ALIVE`.
@@ -203,3 +214,25 @@
 - Human review of the proposal, then `/opsx:apply`, `/opsx:verify`, `/opsx:archive`.
 - `add-okf-knowledge-bundle` and `add-grounded-answers` fill the context-block slot. `add-model-router` must expect
   a model switch to evict the loaded model despite `keep_alive`.
+
+## Archive notes
+
+- Real-stack check (8.1), 2026-12-18, `llama3.2:3b` on the M2. Two requests sharing the benchmark's system prompt
+  had the same `prefix_hash`:
+  - the first wrote 678 tokens, at a projected cost of $0.001837;
+  - the second read them, at a projected cost of $0.0002198;
+  - both match the price table. The exact prefix count of 678 tokens confirms 7.1 (at least 512).
+
+  Redis held the cache entry, its lifetime restarted by the read, and the 7-day token count. `/api/ps` showed the
+  model loaded until 30 minutes after the last call.
+- Benchmark (8.2), `make bench-prompt-cache`, 50 streaming requests: 1 cache write, 49 cache reads.
+  - Projected cost with prompt caching: $0.019847. Without: $0.082630. Saving: $0.062783 (76.0%). All are
+    projected costs at Claude list prices.
+  - Time to first token: 0.696 s for the first request (this includes the prefix count call; the model was
+    already loaded), and median 0.120 s, p95 0.142 s for the other 49.
+- Evals (10.3): no eval suite exists until `add-eval-harness`. All 33 scenarios in this change's delta specs are
+  covered by pytest tests of the same name, and 8.2 measures the saving.
+- Changed during apply:
+  - The benchmark inputs moved to `scripts/bench_prompt_cache_inputs/`. A folder with the script's own name made
+    mypy resolve `scripts.bench_prompt_cache` to the folder. `scripts/__init__.py` was added for the same reason.
+  - Marking an entry readable uses `SET … NX PX <remaining>` instead of `PXAT` (design decision 3).

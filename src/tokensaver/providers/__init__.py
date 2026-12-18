@@ -44,5 +44,8 @@ def build_provider(
     if settings.provider == "claude":
         return ClaudeProvider(settings)
     return OllamaProvider(
-        settings.ollama_base_url, settings.request_timeout_s, http_client=http_client
+        settings.ollama_base_url,
+        settings.request_timeout_s,
+        http_client=http_client,
+        keep_alive=settings.ollama_keep_alive,
     )

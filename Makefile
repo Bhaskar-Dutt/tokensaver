@@ -1,4 +1,4 @@
-.PHONY: up up-obs down run db-migrate test test-ollama lint okf-validate eval-fast eval-nightly eval-import final-eval
+.PHONY: up up-obs down run db-migrate test test-ollama lint okf-validate bench-prompt-cache eval-fast eval-nightly eval-import final-eval
 
 up:
 	docker compose up -d
@@ -22,7 +22,10 @@ test-ollama:
 	uv run pytest -q -m ollama
 
 lint:
-	uv run ruff check . && uv run ruff format --check . && uv run mypy src tests
+	uv run ruff check . && uv run ruff format --check . && uv run mypy src tests scripts
+
+bench-prompt-cache:
+	uv run python scripts/bench_prompt_cache.py
 
 okf-validate:
 	uv run python .claude/skills/okf-generate/scripts/validate.py knowledge --strict

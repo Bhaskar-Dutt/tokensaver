@@ -100,6 +100,7 @@ class _Totals:
     estimated_requests: int
     input_tokens: int
     cached_input_tokens: int
+    cache_write_input_tokens: int
     output_tokens: int
     projected_cost_usd: Decimal
 
@@ -110,6 +111,7 @@ class _Totals:
             estimated_requests=sum(d.estimated_requests for d in days),
             input_tokens=sum(d.input_tokens for d in days),
             cached_input_tokens=sum(d.cached_input_tokens for d in days),
+            cache_write_input_tokens=sum(d.cache_write_input_tokens for d in days),
             output_tokens=sum(d.output_tokens for d in days),
             projected_cost_usd=sum((d.projected_cost_usd for d in days), Decimal(0)),
         )
@@ -120,6 +122,7 @@ class _Totals:
             "estimated_requests": self.estimated_requests,
             "input_tokens": self.input_tokens,
             "cached_input_tokens": self.cached_input_tokens,
+            "cache_write_input_tokens": self.cache_write_input_tokens,
             "output_tokens": self.output_tokens,
             "projected_cost_usd": float(self.projected_cost_usd),
         }

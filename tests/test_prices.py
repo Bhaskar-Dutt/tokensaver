@@ -77,3 +77,58 @@ def test_impossible_token_counts_are_rejected(
 ) -> None:
     with pytest.raises(ValueError):
         projected_cost(prices.price_for("llama3.2:3b"), input_tokens, cached, output)
+
+
+# --- add-prompt-caching ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("model", "read_ratio"),
+    [("claude-sonnet-5-5", Decimal("0.05")), ("claude-haiku-5-5", Decimal("0.1"))],
+)
+def test_cache_rates_follow_claude_list_price_ratios(
+    prices: PriceTable, model: str, read_ratio: Decimal
+) -> None:
+    """The ratios the reviewer confirmed on the live Claude docs on 2026-12-18."""
+    price = prices.price_for(model)
+
+    assert price.cache_write == price.input * Decimal("1.25")
+    assert price.cache_write_1h == price.input * 2
+    assert price.cache_read == price.input * read_ratio
+    assert price.min_cache_tokens == 512
+
+
+@pytest.mark.parametrize(
+    "missing", ["cache_write", "cache_write_1h", "cache_read", "min_cache_tokens"]
+)
+def test_a_model_missing_a_cache_field_is_rejected(
+    tmp_path: Path, missing: str
+) -> None:
+    rates = {
+        "input": 1,
+        "output": 2,
+        "cache_read": 0.1,
+        "cache_write": 1.25,
+        "cache_write_1h": 2,
+        "min_cache_tokens": 512,
+    }
+    del rates[missing]
+    path = tmp_path / "prices.yaml"
+    path.write_text(f"profiles:\n  p:\n    models:\n      m: {rates}\n")
+
+    with pytest.raises(PriceTableError, match=missing):
+        PriceTable.load(path, "p")
+
+
+@pytest.mark.parametrize("value", [0, -1, 1.5, "512", True])
+def test_min_cache_tokens_must_be_a_positive_integer(
+    tmp_path: Path, value: object
+) -> None:
+    path = tmp_path / "prices.yaml"
+    path.write_text(
+        "profiles:\n  p:\n    models:\n      m: {input: 1, output: 2, cache_read: 0.1, "
+        f"cache_write: 1.25, cache_write_1h: 2, min_cache_tokens: {value!r}}}\n"
+    )
+
+    with pytest.raises(PriceTableError, match="min_cache_tokens"):
+        PriceTable.load(path, "p")

@@ -27,6 +27,12 @@ from tokensaver.gateway.health import (
 )
 from tokensaver.gateway.request_context import RequestContextMiddleware
 from tokensaver.gateway.services import Services, get_services, utc_now
+from tokensaver.prompting import (
+    PromptCacheMetrics,
+    PromptCacheProjector,
+    PromptCacheStore,
+    RedisPromptCacheStore,
+)
 from tokensaver.providers import Provider, build_provider
 from tokensaver.settings import Settings, get_settings
 from tokensaver.tenants import PostgresTenantStore, TenantStore
@@ -39,6 +45,7 @@ def create_app(
     health_checks: Mapping[str, HealthCheck] | None = None,
     usage_store: UsageStore | None = None,
     clock: Callable[[], datetime] | None = None,
+    prompt_cache_store: PromptCacheStore | None = None,
 ) -> FastAPI:
     """Build the gateway. Anything not passed in is created when the app starts.
 
@@ -63,6 +70,15 @@ def create_app(
             tenants = tenant_store
             checks = health_checks
             usage = usage_store
+            cache_store = prompt_cache_store
+            redis: Redis | None = None
+            if checks is None or cache_store is None:
+                # One client for the health check and the prompt cache; it connects lazily.
+                redis = Redis.from_url(settings.redis_url)
+                stack.push_async_callback(redis.aclose)
+            if cache_store is None:
+                assert redis is not None
+                cache_store = RedisPromptCacheStore(redis)
             if tenants is None or checks is None or usage is None:
                 engine = make_engine(settings.database_url)
                 stack.push_async_callback(engine.dispose)
@@ -72,8 +88,7 @@ def create_app(
                 if usage is None:
                     usage = PostgresUsageStore(sessions)
                 if checks is None:
-                    redis = Redis.from_url(settings.redis_url)
-                    stack.push_async_callback(redis.aclose)
+                    assert redis is not None
                     http = await stack.enter_async_context(httpx.AsyncClient())
                     checks = {
                         "redis": redis_check(redis),
@@ -83,6 +98,8 @@ def create_app(
                         ),
                     }
 
+            now = clock or utc_now
+            cache_metrics = PromptCacheMetrics()
             app.state.services = Services(
                 settings=settings,
                 provider=active_provider,
@@ -90,7 +107,17 @@ def create_app(
                 health_checks=checks,
                 prices=prices,
                 usage=usage,
-                clock=clock or utc_now,
+                prompt_cache=PromptCacheProjector(
+                    cache_store,
+                    prices,
+                    cache_metrics,
+                    now,
+                    ttl=settings.prompt_cache_ttl,
+                    scope=settings.prompt_cache_scope,
+                    timeout_s=settings.prompt_cache_timeout_s,
+                ),
+                prompt_cache_metrics=cache_metrics,
+                clock=now,
             )
             yield
 

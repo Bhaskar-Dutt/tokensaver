@@ -112,12 +112,13 @@ Later changes that build on this one:
   - `PROMPT_CACHE_TIMEOUT_S`: optional, default `0.5`. The longest the Redis cache lookup may take before the
     request goes ahead uncached.
   - `OLLAMA_KEEP_ALIVE`: optional, default `30m`. An Ollama duration such as `30m`, `1h` or `-1` (forever).
-  - The benchmark reads `TOKENSAVER_BASE_URL` (default `http://localhost:8000/v1`), `TOKENSAVER_API_KEY` and the
-    existing `DATABASE_URL`.
+  - The benchmark reads `TOKENSAVER_BASE_URL` (default `http://localhost:8000/v1`), `TOKENSAVER_API_KEY`,
+    `BENCH_TENANT` (default `bench`) and the existing `DATABASE_URL`. It runs only as its own tenant, so its rows
+    never mix with real usage.
 - Dependencies: none. Redis (`redis-py`) and `hashlib` are already available.
 - Folders and files:
   - `src/tokensaver/prompting/`: the prompt layout, prefix hash, projected cache and prefix token counter.
-  - `scripts/bench_prompt_cache.py`, with its system prompt and questions in `scripts/bench_prompt_cache/`.
+  - `scripts/bench_prompt_cache.py`, with its system prompt and questions in `scripts/bench_prompt_cache_inputs/`.
   - `migrations/versions/0003_prompt_cache_columns.py`.
   - `config/prices.yaml` gains a `min_cache_tokens` field for each model.
 

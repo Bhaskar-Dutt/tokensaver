@@ -136,7 +136,15 @@ Prefix token counts are shared in both scopes. Any other value MUST stop startup
 ### Requirement: Exact prefix token counts
 The token count of a stable prefix SHALL be the provider's exact count for that prefix sent alone, measured once
 per model and prefix hash and then reused; it MUST NOT be estimated from characters. The counting call MUST pass
-the spend guard, and MUST NOT get a log row of its own.
+the spend guard, and MUST NOT get a log row of its own. A stable prefix without messages (tools only) MUST NOT be
+counted: the request is served uncached, without a warning or a failure count.
+
+#### Scenario: A prefix without messages is not counted
+- **GIVEN** tenant `dev` and a request with tools and a user message, but no leading system or developer message
+- **WHEN** `dev` sends it
+- **THEN** the provider received no prefix-only call
+- **AND** its log row has the prefix hash, cached-prefix tokens 0 and cache-write tokens 0
+- **AND** no WARNING entry is logged and `prompt_cache_projection_failures_total` stays 0
 
 #### Scenario: Prefix tokens are counted once per prefix
 - **GIVEN** tenant `dev` and a system prompt never seen before
@@ -179,3 +187,12 @@ and without prompt caching and the saving, and time to first token for the first
 - **THEN** it reports 5 requests, 1 cache write and 4 cache reads
 - **AND** it prints the projected cost with and without prompt caching, the saving in USD and percent, and time to first token for the first request and the median and p95 of the other 4
 - **AND** every cost it prints is labelled "projected cost at Claude list prices"
+
+### Requirement: Benchmark tenant
+The benchmark SHALL run only as its own tenant (`BENCH_TENANT`, default `bench`), so its rows never appear in
+another tenant's usage. It MUST stop before sending any request if its key is not an active key of that tenant.
+
+#### Scenario: Benchmark refuses a key of another tenant
+- **GIVEN** a key that belongs to tenant `dev`
+- **WHEN** the benchmark is started with that key
+- **THEN** it stops before sending any request, with an error naming tenant `dev` and the expected tenant `bench`

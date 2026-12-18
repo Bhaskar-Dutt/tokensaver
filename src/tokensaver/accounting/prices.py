@@ -8,12 +8,16 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 
 PER_MILLION = Decimal(1_000_000)
-RATE_KEYS = ("input", "output", "cache_read")
+RATE_KEYS = ("input", "output", "cache_read", "cache_write", "cache_write_1h")
+REQUIRED_KEYS = (*RATE_KEYS, "min_cache_tokens")
+
+# How long a projected prompt-cache entry lives; it also picks the cache-write rate.
+type CacheTTL = Literal["5m", "1h"]
 
 
 class PriceTableError(ValueError):
@@ -43,6 +47,13 @@ class ModelPrice:
     input: Decimal
     output: Decimal
     cache_read: Decimal
+    cache_write: Decimal  # 5-minute TTL
+    cache_write_1h: Decimal
+    # Shortest prompt prefix the model caches; shorter prefixes are never cached.
+    min_cache_tokens: int
+
+    def cache_write_rate(self, ttl: CacheTTL) -> Decimal:
+        return self.cache_write_1h if ttl == "1h" else self.cache_write
 
 
 @dataclass(frozen=True)
@@ -87,9 +98,15 @@ class PriceTable:
 
 
 def _model_price(name: str, rates: Any, profile: str) -> ModelPrice:
-    if not isinstance(rates, dict) or any(key not in rates for key in RATE_KEYS):
+    if not isinstance(rates, dict) or any(key not in rates for key in REQUIRED_KEYS):
         raise PriceTableError(
-            f"price profile '{profile}': '{name}' needs {', '.join(RATE_KEYS)} rates"
+            f"price profile '{profile}': '{name}' needs {', '.join(REQUIRED_KEYS)}"
+        )
+    minimum = rates["min_cache_tokens"]
+    if not isinstance(minimum, int) or isinstance(minimum, bool) or minimum < 1:
+        raise PriceTableError(
+            f"price profile '{profile}': '{name}' min_cache_tokens must be a positive "
+            f"integer (got {minimum!r})"
         )
     # Via str(): YAML floats like 0.10 become Decimal("0.1"), not a binary approximation.
     return ModelPrice(
@@ -97,6 +114,9 @@ def _model_price(name: str, rates: Any, profile: str) -> ModelPrice:
         input=Decimal(str(rates["input"])),
         output=Decimal(str(rates["output"])),
         cache_read=Decimal(str(rates["cache_read"])),
+        cache_write=Decimal(str(rates["cache_write"])),
+        cache_write_1h=Decimal(str(rates["cache_write_1h"])),
+        min_cache_tokens=minimum,
     )
 
 
@@ -105,22 +125,35 @@ def projected_cost(
     input_tokens: int,
     cached_input_tokens: int,
     output_tokens: int,
+    *,
+    cache_write_input_tokens: int = 0,
+    ttl: CacheTTL = "5m",
     cache_hit: bool = False,
 ) -> Decimal:
-    """Projected USD: uncached input, cached prefix and output, each at its own rate.
+    """Projected USD: uncached input, cached prefix, cache writes and output, each at its
+    own rate. Cache writes use the rate for the prompt-cache `ttl`.
 
-    A cache hit costs exactly 0 whatever its token counts.
+    A cache hit (semantic cache) costs exactly 0 whatever its token counts.
     """
-    if min(input_tokens, cached_input_tokens, output_tokens) < 0:
+    counts = (
+        input_tokens,
+        cached_input_tokens,
+        cache_write_input_tokens,
+        output_tokens,
+    )
+    if min(counts) < 0:
         raise ValueError("token counts must be 0 or more")
-    if cached_input_tokens > input_tokens:
-        raise ValueError("cached-prefix tokens cannot exceed input tokens")
+    if cached_input_tokens + cache_write_input_tokens > input_tokens:
+        raise ValueError(
+            "cached-prefix plus cache-write tokens cannot exceed input tokens"
+        )
     if cache_hit:
         return Decimal(0)
-    uncached = input_tokens - cached_input_tokens
+    uncached = input_tokens - cached_input_tokens - cache_write_input_tokens
     total = (
         uncached * price.input
         + cached_input_tokens * price.cache_read
+        + cache_write_input_tokens * price.cache_write_rate(ttl)
         + output_tokens * price.output
     )
     return total / PER_MILLION

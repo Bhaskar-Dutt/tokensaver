@@ -10,6 +10,7 @@ from tokensaver.accounting.prices import PriceTable
 from tokensaver.accounting.recorder import UsageMetrics, UsageRecord, record_usage
 from tokensaver.accounting.store import UsageStore
 from tokensaver.gateway.health import HealthCheck
+from tokensaver.prompting import PromptCacheMetrics, PromptCacheProjector
 from tokensaver.providers import Provider
 from tokensaver.settings import Settings
 from tokensaver.tenants import TenantStore
@@ -27,7 +28,9 @@ class Services:
     health_checks: Mapping[str, HealthCheck]
     prices: PriceTable
     usage: UsageStore
+    prompt_cache: PromptCacheProjector
     metrics: UsageMetrics = field(default_factory=UsageMetrics)
+    prompt_cache_metrics: PromptCacheMetrics = field(default_factory=PromptCacheMetrics)
     clock: Callable[[], datetime] = utc_now
 
     async def record(self, record: UsageRecord) -> bool:
@@ -38,6 +41,7 @@ class Services:
             self.metrics,
             record,
             self.settings.usage_write_timeout_s,
+            ttl=self.settings.prompt_cache_ttl,
         )
 
 

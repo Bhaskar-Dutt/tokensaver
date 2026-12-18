@@ -128,5 +128,18 @@ class Provider(ABC):
         """Estimate the prompt tokens of `messages` before a call."""
         return estimate_tokens(messages)
 
+    async def measure_prompt_tokens(self, request: ChatCompletionRequest) -> int:
+        """The exact prompt tokens of `request`, measured by sending it with max_tokens=1.
+
+        Used once per stable prompt prefix: Ollama has no tokenize endpoint.
+        """
+        probe = request.model_copy(
+            update={"max_tokens": 1, "max_completion_tokens": None, "stream": False}
+        )
+        completion = await self.chat(probe)
+        if completion.usage is None:
+            raise ProviderUpstreamError("the provider reported no usage for a prompt")
+        return completion.usage.prompt_tokens
+
     async def aclose(self) -> None:
         """Release connections. Called when the app shuts down."""

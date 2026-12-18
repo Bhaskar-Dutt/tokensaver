@@ -82,6 +82,8 @@ async def test_second_insert_with_the_same_request_id_keeps_the_first_row(
         {"route": "cache", "cache_hit": False, "projected_cost_usd": Decimal(0)},
         {"route": "large", "cache_hit": True, "projected_cost_usd": Decimal(0)},
         {"cached_input_tokens": 8},  # more cached than input
+        {"cached_input_tokens": 4, "cache_write_input_tokens": 4},  # 8 > 7 input
+        {"cache_write_input_tokens": -1},
         {"status": "done"},
     ],
 )
@@ -94,3 +96,20 @@ async def test_the_database_rejects_inconsistent_rows(
 
     with pytest.raises(IntegrityError):
         await pg_usage.insert(a_row(tenant.id, **changes))
+
+
+async def test_a_row_with_prompt_cache_fields_round_trips(
+    pg_store: PostgresTenantStore, pg_usage: PostgresUsageStore, pg_engine: AsyncEngine
+) -> None:
+    tenant, _ = await pg_store.create("dev")
+    row = a_row(
+        tenant.id,
+        input_tokens=632,
+        cache_write_input_tokens=600,
+        prefix_hash="f" * 64,
+    )
+
+    assert await pg_usage.insert(row) is True
+
+    (saved,) = await stored(pg_engine)
+    assert (saved["cache_write_input_tokens"], saved["prefix_hash"]) == (600, "f" * 64)

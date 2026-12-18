@@ -3,14 +3,33 @@
 Secrets and model names live here and nowhere else in the code.
 """
 
+import re
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal, get_args
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from tokensaver.accounting.prices import CacheTTL
+
 MAX_USAGE_WRITE_TIMEOUT_S = 5.0
+
+# What Ollama accepts for keep_alive: whole seconds (-1 = forever, 0 = unload at once), or a
+# Go duration such as 30m, 1h30m or 1.5h.
+_GO_DURATION = r"(?:0|(?:(?:\d+(?:\.\d*)?|\.\d+)(?:ns|us|µs|μs|ms|s|m|h))+)"
+KEEP_ALIVE = re.compile(rf"-?(?:\d+|{_GO_DURATION})")
+
+# Who shares projected prompt-cache entries: every tenant (one Claude workspace), or nobody.
+type PromptCacheScope = Literal["workspace", "tenant"]
+
+
+def _one_of(value: Any, allowed: tuple[str, ...], variable: str) -> Any:
+    """Reject `value` unless it is one of `allowed`, naming the environment variable."""
+    if value not in allowed:
+        choices = " or ".join(f"'{a}'" for a in allowed)
+        raise ValueError(f"{variable} must be {choices} (got {value!r})")
+    return value
 
 
 class Settings(BaseSettings):
@@ -26,6 +45,8 @@ class Settings(BaseSettings):
 
     provider: Literal["ollama", "claude"] = "ollama"
     ollama_base_url: str
+    # How long Ollama keeps the model loaded after each call; replaces any client value.
+    ollama_keep_alive: str = "30m"
     large_model: str
     max_output_tokens: int = Field(default=256, gt=0)
 
@@ -41,6 +62,34 @@ class Settings(BaseSettings):
     prices_file: Path = Path("config/prices.yaml")
     # Longest a usage-log write (and the cleanup after a disconnected stream) may take.
     usage_write_timeout_s: float = 2.0
+
+    # Projected Claude prompt cache (add-prompt-caching).
+    prompt_cache_ttl: CacheTTL = "5m"
+    prompt_cache_scope: PromptCacheScope = "workspace"
+    # Longest one prompt-cache store call may take before the request goes ahead uncached.
+    prompt_cache_timeout_s: float = Field(default=0.5, gt=0.0)
+
+    @field_validator("ollama_keep_alive")
+    @classmethod
+    def _ollama_duration(cls, value: str) -> str:
+        if not KEEP_ALIVE.fullmatch(value):
+            raise ValueError(
+                "OLLAMA_KEEP_ALIVE must be whole seconds (-1 = forever) or a duration such "
+                f"as 30m, 1h or 1h30m (got {value!r})"
+            )
+        return value
+
+    @field_validator("prompt_cache_ttl", mode="before")
+    @classmethod
+    def _known_prompt_cache_ttl(cls, value: Any) -> Any:
+        return _one_of(value, get_args(CacheTTL.__value__), "PROMPT_CACHE_TTL")
+
+    @field_validator("prompt_cache_scope", mode="before")
+    @classmethod
+    def _known_prompt_cache_scope(cls, value: Any) -> Any:
+        return _one_of(
+            value, get_args(PromptCacheScope.__value__), "PROMPT_CACHE_SCOPE"
+        )
 
     @field_validator("usage_write_timeout_s")
     @classmethod

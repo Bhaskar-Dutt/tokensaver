@@ -14,6 +14,7 @@ from sqlalchemy import (
     Index,
     Integer,
     Numeric,
+    String,
     Text,
     Uuid,
 )
@@ -36,11 +37,13 @@ class RequestLogRow(Base):
             "NOT cache_hit OR projected_cost_usd = 0", name="cache_hit_costs_zero"
         ),
         CheckConstraint(
-            "input_tokens >= 0 AND cached_input_tokens >= 0 AND output_tokens >= 0",
+            "input_tokens >= 0 AND cached_input_tokens >= 0 "
+            "AND cache_write_input_tokens >= 0 AND output_tokens >= 0",
             name="tokens_not_negative",
         ),
         CheckConstraint(
-            "cached_input_tokens <= input_tokens", name="cached_within_input"
+            "cached_input_tokens + cache_write_input_tokens <= input_tokens",
+            name="cache_within_input",
         ),
         Index("ix_request_log_tenant_created", "tenant_id", "created_at"),
     )
@@ -57,7 +60,12 @@ class RequestLogRow(Base):
     stand_in_model: Mapped[str] = mapped_column(Text)
     price_profile: Mapped[str] = mapped_column(Text)
     input_tokens: Mapped[int] = mapped_column(Integer)
+    # Projected Claude prompt cache (add-prompt-caching); before migration 0003 these held
+    # Ollama's own cached-token counts and no write tokens.
     cached_input_tokens: Mapped[int] = mapped_column(Integer)
+    cache_write_input_tokens: Mapped[int] = mapped_column(Integer, server_default="0")
+    # SHA-256 of the stable prompt prefix; NULL when the request had none.
+    prefix_hash: Mapped[str | None] = mapped_column(String(64))
     output_tokens: Mapped[int] = mapped_column(Integer)
     usage_estimated: Mapped[bool] = mapped_column(Boolean)
     projected_cost_usd: Mapped[Decimal] = mapped_column(COST_TYPE)

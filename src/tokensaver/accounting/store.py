@@ -34,6 +34,8 @@ class UsageRow:
     latency_ms: int
     status: str
     error_type: str | None
+    cache_write_input_tokens: int = 0
+    prefix_hash: str | None = None
 
 
 @dataclass(frozen=True)
@@ -45,6 +47,7 @@ class DailyUsage:
     cached_input_tokens: int
     output_tokens: int
     projected_cost_usd: Decimal
+    cache_write_input_tokens: int = 0
 
 
 class UsageStore(Protocol):
@@ -88,6 +91,9 @@ class PostgresUsageStore:
                 func.count().filter(log.usage_estimated).label("estimated_requests"),
                 func.sum(log.input_tokens).label("input_tokens"),
                 func.sum(log.cached_input_tokens).label("cached_input_tokens"),
+                func.sum(log.cache_write_input_tokens).label(
+                    "cache_write_input_tokens"
+                ),
                 func.sum(log.output_tokens).label("output_tokens"),
                 func.sum(log.projected_cost_usd).label("projected_cost_usd"),
             )
@@ -108,6 +114,7 @@ class PostgresUsageStore:
                     estimated_requests=r.estimated_requests,
                     input_tokens=int(r.input_tokens),
                     cached_input_tokens=int(r.cached_input_tokens),
+                    cache_write_input_tokens=int(r.cache_write_input_tokens),
                     output_tokens=int(r.output_tokens),
                     projected_cost_usd=Decimal(r.projected_cost_usd),
                 )

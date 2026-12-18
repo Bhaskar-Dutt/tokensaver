@@ -100,3 +100,60 @@ def test_write_timeout_outside_the_allowed_range_is_rejected(
     get_settings.cache_clear()
     gateway_env.setenv("USAGE_WRITE_TIMEOUT_S", "5")
     assert create_app().title == "TokenSaver gateway"
+
+
+# --- add-prompt-caching ------------------------------------------------------------------
+
+
+def test_unknown_prompt_cache_ttl_is_rejected(gateway_env: pytest.MonkeyPatch) -> None:
+    gateway_env.setenv("PROMPT_CACHE_TTL", "10m")
+
+    with pytest.raises(ValidationError) as info:
+        create_app()
+
+    message = str(info.value)
+    assert "PROMPT_CACHE_TTL" in message
+    assert "'5m' or '1h'" in message
+
+
+def test_unknown_prompt_cache_scope_is_rejected(
+    gateway_env: pytest.MonkeyPatch,
+) -> None:
+    gateway_env.setenv("PROMPT_CACHE_SCOPE", "org")
+
+    with pytest.raises(ValidationError) as info:
+        create_app()
+
+    message = str(info.value)
+    assert "PROMPT_CACHE_SCOPE" in message
+    assert "'workspace' or 'tenant'" in message
+
+
+def test_prompt_cache_settings_have_defaults(gateway_env: pytest.MonkeyPatch) -> None:
+    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+
+    assert settings.prompt_cache_ttl == "5m"
+    assert settings.prompt_cache_scope == "workspace"
+    assert settings.prompt_cache_timeout_s == 0.5
+
+
+def test_prompt_cache_timeout_must_be_positive(gateway_env: pytest.MonkeyPatch) -> None:
+    gateway_env.setenv("PROMPT_CACHE_TIMEOUT_S", "0")
+
+    with pytest.raises(ValidationError, match="prompt_cache_timeout_s"):
+        create_app()
+
+
+def test_invalid_keep_alive_is_rejected_at_startup(
+    gateway_env: pytest.MonkeyPatch,
+) -> None:
+    gateway_env.setenv("OLLAMA_KEEP_ALIVE", "soon")
+
+    with pytest.raises(ValidationError) as info:
+        create_app()
+
+    assert "OLLAMA_KEEP_ALIVE" in str(info.value)
+
+    get_settings.cache_clear()
+    gateway_env.setenv("OLLAMA_KEEP_ALIVE", "1h30m")
+    assert create_app().title == "TokenSaver gateway"

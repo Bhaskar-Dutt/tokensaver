@@ -103,7 +103,9 @@ rejected with 401 is not logged. No column holds message or completion text.
 | `request_id` | the response's `X-Request-ID`; unique, so a request is never logged twice |
 | `tenant_id`, `created_at`, `latency_ms` | who, when the request arrived (UTC), and how long it took in total |
 | `model`, `stand_in_model`, `price_profile` | the local model, the Claude model it was priced as, and the price profile |
-| `input_tokens`, `cached_input_tokens`, `output_tokens` | token counts |
+| `input_tokens`, `output_tokens` | the provider's exact token counts (or estimates, see `usage_estimated`) |
+| `cached_input_tokens`, `cache_write_input_tokens` | the part of `input_tokens` that the projected Claude prompt cache read or wrote (see [Prompt caching](#prompt-caching)); never more than `input_tokens` together |
+| `prefix_hash` | SHA-256 of the request's stable prompt prefix; empty when the request had none |
 | `usage_estimated` | `true` when the provider never reported usage (the client disconnected, the stream failed midway, or an answer came without a `usage` object): tokens are then ceil(characters / 3.5) of the messages and of the text the client received |
 | `projected_cost_usd` | projected cost at Claude list prices; always 0 for a cache hit |
 | `route`, `cache_hit`, `stream` | `large` / `small` / `cache`, whether the cache answered, and whether the client streamed |
@@ -112,6 +114,10 @@ rejected with 401 is not logged. No column holds message or completion text.
 A failed write never fails the request: it is logged at ERROR level with the request id. A write that takes
 longer than `USAGE_WRITE_TIMEOUT_S` is abandoned; its ERROR entry carries the request id and the unsaved usage,
 and the `usage_write_timeouts_total` counter rises by one.
+
+Rows written before migration 0003 (2026-12-18) have no `prefix_hash`, 0 `cache_write_input_tokens`, and
+`cached_input_tokens` as Ollama reported them for its own memory cache. From migration 0003 on, both cache counts
+follow Claude's prompt-caching rules.
 
 ### `GET /v1/usage`
 
@@ -136,18 +142,68 @@ curl -s "localhost:8000/v1/usage?from=2026-12-14&to=2026-12-15" -H "Authorizatio
   "currency": "USD",
   "days": [
     {"date": "2026-12-14", "requests": 2, "estimated_requests": 0, "input_tokens": 10,
-     "cached_input_tokens": 0, "output_tokens": 3, "projected_cost_usd": 5e-05},
+     "cached_input_tokens": 0, "cache_write_input_tokens": 0, "output_tokens": 3,
+     "projected_cost_usd": 5e-05},
     {"date": "2026-12-15", "requests": 0, "estimated_requests": 0, "input_tokens": 0,
-     "cached_input_tokens": 0, "output_tokens": 0, "projected_cost_usd": 0.0}
+     "cached_input_tokens": 0, "cache_write_input_tokens": 0, "output_tokens": 0,
+     "projected_cost_usd": 0.0}
   ],
   "total": {"requests": 2, "estimated_requests": 0, "input_tokens": 10, "cached_input_tokens": 0,
-            "output_tokens": 3, "projected_cost_usd": 5e-05}
+            "cache_write_input_tokens": 0, "output_tokens": 3, "projected_cost_usd": 5e-05}
 }
 ```
 
 Every day in the range is listed, with zeros on days without requests. An empty value (`?tenant=&from=&to=`)
 counts as absent. A malformed date, `from` after `to`, or a
 range over 366 days returns 400 `invalid_request_error` naming the parameter in `param`.
+
+## Prompt caching
+
+Claude bills a repeated prompt prefix at its cache-read price (0.05× input on Sonnet 5.5). The gateway shapes every
+prompt so that a provider with prompt caching can reuse it, and projects what Claude's cache would bill. All of it
+is a **projected cost at Claude list prices**: Ollama's own memory cache plays no part in the numbers.
+
+**Put fixed instructions first.** The stable prefix is the request's `tools`, then its leading `system` and
+`developer` messages (and, from `add-grounded-answers`, the gateway's knowledge context block). Everything after
+that is the variable part. The gateway never reorders messages, so a system message after the first user message
+is not part of the prefix. Any byte change in the prefix makes it a new prefix: keep timestamps, ids and other
+per-request text out of the system prompt.
+
+**What is projected**, per stand-in model and prefix (`prefix_hash` in the request log):
+
+| Situation | Log row | Priced at |
+|---|---|---|
+| no readable cache entry for the prefix | `cache_write_input_tokens` = the prefix's tokens | `cache_write` (`PROMPT_CACHE_TTL=5m`, 1.25× input) or `cache_write_1h` (`1h`, 2× input) |
+| a readable entry exists | `cached_input_tokens` = the prefix's tokens | `cache_read` |
+| prefix under 512 tokens (`min_cache_tokens` in `config/prices.yaml`) | both 0 | `input` |
+
+- An entry becomes readable only once the writing request's response starts (its reply arrives, or its stream's
+  first chunk). Requests that start before then, such as two simultaneous first requests, are all writes, as
+  Claude bills them. A request that fails before its response starts caches nothing.
+- An entry lives `PROMPT_CACHE_TTL` from the start of the request that wrote or last read it. Every read restarts
+  that lifetime.
+- `PROMPT_CACHE_SCOPE=workspace` (the default) shares entries among all tenants, like one Claude workspace that
+  serves every tenant. `tenant` keeps them apart. Real Claude caches are isolated per organization and per
+  workspace: requests in one workspace never read another's entries.
+
+Worked example (`claude-sonnet-5-5`; a 600-token prefix, 32 more input tokens, 10 output tokens):
+
+| Request | Input / cache write / cache read / output | Projected cost |
+|---|---|---|
+| first | 32 / 600 / 0 / 10 | $0.001664 |
+| one minute later | 32 / 0 / 600 / 10 | $0.000224 |
+| either, without prompt caching | 632 / 0 / 0 / 10 | $0.001364 |
+
+**Prefix token counts.** Ollama has no tokenize endpoint, so the first request with a new prefix makes one extra
+local call with only the prefix (`max_tokens=1`) to count its tokens exactly. A prefix of tools alone, with no
+system message, is not counted and so never cached. The count is kept in Redis for 7 days
+after its last use, and that call also warms Ollama's own cache for the real request. Prefixes too short in bytes to
+reach 512 tokens are never counted.
+
+**Failures never fail a request.** If Redis does not answer within `PROMPT_CACHE_TIMEOUT_S`, or the prefix count
+fails, the request is served uncached (the prefix hash is still logged). A WARNING with the request id is logged
+and the in-process counter `prompt_cache_projection_failures_total` rises by one, next to
+`usage_write_timeouts_total`. Both are exported in `add-observability`.
 
 ## Tenants
 
@@ -167,12 +223,16 @@ All settings come from `.env` (see `.env.example`).
 | `DATABASE_URL`, `REDIS_URL` | (required) | PostgreSQL and Redis from `make up` |
 | `PROVIDER` | `ollama` | `ollama`, or `claude` (a stub that refuses to start while `MAX_SPEND_USD=0`) |
 | `OLLAMA_BASE_URL` | (required) | Ollama's OpenAI-compatible API, e.g. `http://localhost:11434/v1` |
+| `OLLAMA_KEEP_ALIVE` | `30m` | how long Ollama keeps the model loaded after each call: whole seconds (`-1` = forever) or a duration such as `1h30m`; replaces any `keep_alive` a client sends |
 | `LARGE_MODEL` | (required) | the model every request is sent to |
 | `MAX_OUTPUT_TOKENS` | `256` | output token cap |
 | `MAX_SPEND_USD` | `0` | paid providers refuse to run while this is 0 |
 | `PRICE_PROFILE` | (required) | the price profile in `PRICES_FILE` used for projected cost at Claude list prices |
 | `PRICES_FILE` | `config/prices.yaml` | the price table |
 | `USAGE_WRITE_TIMEOUT_S` | `2` | limit for one request-log write; must be greater than 0 and at most 5 (2 to 5 recommended) |
+| `PROMPT_CACHE_TTL` | `5m` | projected prompt-cache lifetime, `5m` or `1h`; also picks the cache-write price |
+| `PROMPT_CACHE_SCOPE` | `workspace` | `workspace` (tenants share projected cache entries) or `tenant` |
+| `PROMPT_CACHE_TIMEOUT_S` | `0.5` | limit for one prompt-cache Redis call before the request goes ahead uncached |
 | `REQUEST_TIMEOUT_S` | `60` | whole-request deadline |
 | `MODEL_LOADING_RETRY_DELAY_S` | `3` | wait before the single model-loading retry |
 | `HEALTHZ_TIMEOUT_S` | `2` | per-check limit for `/healthz` |
@@ -183,7 +243,18 @@ All settings come from `.env` (see `.env.example`).
 make test         # unit + integration tests (needs `make up`; the provider is mocked)
 make test-ollama  # smoke test against the real local model
 make lint         # ruff check, ruff format --check, mypy
+make bench-prompt-cache  # 50 streaming requests through the running gateway (`make run`):
+                         # projected prompt-cache saving and time to first token
 ```
+
+The benchmark runs as its own tenant, so its rows never show up in a real tenant's usage. Create the tenant once
+with `uv run tokensaver tenants create bench`, and pass its key as `TOKENSAVER_API_KEY`. A key of any other tenant
+is refused before anything is sent (`BENCH_TENANT` changes the expected name). Set `TOKENSAVER_BASE_URL` if the
+gateway is not at `http://localhost:8000/v1`; `--requests N` changes the count. Its system prompt and questions are synthetic
+(`scripts/bench_prompt_cache_inputs/`). It prints the projected cost with and without prompt caching and the
+saving, all as projected cost at Claude list prices, plus time to first token for the first request and the
+median and p95 of the rest. Keeping the model loaded (`OLLAMA_KEEP_ALIVE`) is what keeps the repeats fast: on
+the M2, a cold 3B model took 6.0 s to its first token and a warm one 0.12 s.
 
 Every feature is an OpenSpec change in `openspec/changes/`. Each spec scenario has a test with the same name.
 

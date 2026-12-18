@@ -6,7 +6,7 @@ import json
 from collections.abc import AsyncIterator, Callable, Mapping, MutableMapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -18,7 +18,8 @@ from starlette.requests import ClientDisconnect
 from tokensaver.accounting.store import DailyUsage, UsageRow
 from tokensaver.gateway.app import create_app
 from tokensaver.gateway.health import HealthCheck
-from tokensaver.gateway.services import Services
+from tokensaver.gateway.services import Services, utc_now
+from tokensaver.prompting import PromptCacheStore
 from tokensaver.providers import ChatCompletionRequest, Provider
 from tokensaver.settings import Settings
 from tokensaver.tenants import (
@@ -126,6 +127,7 @@ class Reply:
                  None means the defaults CHAT_USAGE / STREAM_USAGE
     fail:        stream only: raised after the chunks, instead of the usage chunk
     omit_usage:  chat only: the completion has no `usage` object
+    hold:        wait for this event before answering (no sleeps for concurrency tests)
     """
 
     content: str = "Hello"
@@ -135,21 +137,46 @@ class Reply:
     usage: dict[str, Any] | None = None
     fail: Exception | None = None
     omit_usage: bool = False
+    hold: asyncio.Event | None = None
 
 
 type Step = Reply | Exception  # an exception step is raised by the call
+type PrefixStep = int | Exception  # a prefix-only call's token count, or its failure
 
 
 class FakeProvider(Provider):
-    """Plays back a script, one step per call; the last step repeats. Records every request."""
+    """Plays back a script, one step per call; the last step repeats. Records every request.
+
+    Prefix-only calls (`measure_prompt_tokens`, used to count a stable prefix) have their own
+    script, `prefix_tokens`, and are recorded in `prefix_calls`, never in `calls`.
+    """
 
     name = "fake"
 
-    def __init__(self, *script: Step) -> None:
+    def __init__(
+        self,
+        *script: Step,
+        prefix_tokens: PrefixStep | list[PrefixStep] = 600,
+        prefix_delay_s: float = 0.0,
+    ) -> None:
         self._script: list[Step] = list(script) or [Reply()]
         self.calls: list[ChatCompletionRequest] = []
         # One entry per stream() call: True once that stream's generator was closed.
         self.streams_closed: list[bool] = []
+        self._prefix_script = (
+            prefix_tokens if isinstance(prefix_tokens, list) else [prefix_tokens]
+        )
+        self._prefix_delay_s = prefix_delay_s
+        self.prefix_calls: list[ChatCompletionRequest] = []
+
+    async def measure_prompt_tokens(self, request: ChatCompletionRequest) -> int:
+        self.prefix_calls.append(request.model_copy(deep=True))
+        index = min(len(self.prefix_calls), len(self._prefix_script)) - 1
+        await asyncio.sleep(self._prefix_delay_s)
+        step = self._prefix_script[index]
+        if isinstance(step, Exception):
+            raise step
+        return step
 
     def _next(self, request: ChatCompletionRequest) -> Reply:
         self.calls.append(request.model_copy(deep=True))
@@ -160,6 +187,8 @@ class FakeProvider(Provider):
 
     async def chat(self, request: ChatCompletionRequest) -> ChatCompletion:
         step = self._next(request)
+        if step.hold is not None:
+            await step.hold.wait()
         await asyncio.sleep(step.delay_s)
         if step.stall_after is not None:
             await asyncio.sleep(STALL_S)
@@ -175,6 +204,8 @@ class FakeProvider(Provider):
         index = len(self.streams_closed)
         self.streams_closed.append(False)
         try:
+            if step.hold is not None:
+                await step.hold.wait()
             await asyncio.sleep(step.delay_s)
             pieces = step.chunks if step.chunks is not None else [step.content]
             model = request.model or "fake"
@@ -277,6 +308,73 @@ class HangingUsageStore(InMemoryUsageStore):
         return True
 
 
+# --- Time and the prompt cache ----------------------------------------------------------
+
+
+class FakeClock:
+    """A clock that only moves when a test moves it."""
+
+    def __init__(self, start: datetime | None = None) -> None:
+        self.now = start or datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += timedelta(seconds=seconds)
+
+
+class InMemoryPromptCacheStore:
+    """PromptCacheStore in dicts, with the Redis store's semantics, on an injectable clock."""
+
+    def __init__(self, clock: Callable[[], datetime] = utc_now) -> None:
+        self._clock = clock
+        self.entries: dict[str, int] = {}  # key -> expiry, epoch milliseconds
+        self.counts: dict[str, int] = {}
+
+    def _now_ms(self) -> int:
+        return int(self._clock().timestamp() * 1000)
+
+    def _live(self, key: str) -> bool:
+        expires = self.entries.get(key)
+        return expires is not None and expires > self._now_ms()
+
+    async def lookup(self, key: str, ttl_ms: int) -> bool:
+        if self._live(key):
+            self.entries[key] = self._now_ms() + ttl_ms
+            return True
+        self.entries.pop(key, None)
+        return False
+
+    async def mark(self, key: str, ttl_ms: int) -> None:
+        if not self._live(key):
+            self.entries[key] = self._now_ms() + ttl_ms
+
+    async def get_count(self, key: str) -> int | None:
+        return self.counts.get(key)
+
+    async def set_count(self, key: str, tokens: int) -> None:
+        self.counts[key] = tokens
+
+
+class HangingPromptCacheStore(InMemoryPromptCacheStore):
+    """Every call waits forever (until cancelled): an unreachable Redis."""
+
+    async def lookup(self, key: str, ttl_ms: int) -> bool:
+        await asyncio.sleep(STALL_S)
+        return False
+
+    async def mark(self, key: str, ttl_ms: int) -> None:
+        await asyncio.sleep(STALL_S)
+
+    async def get_count(self, key: str) -> int | None:
+        await asyncio.sleep(STALL_S)
+        return None
+
+    async def set_count(self, key: str, tokens: int) -> None:
+        await asyncio.sleep(STALL_S)
+
+
 # --- A gateway wired with fakes ----------------------------------------------------------
 
 
@@ -288,6 +386,7 @@ class Gateway:
     tenants: InMemoryTenantStore
     usage: InMemoryUsageStore
     key: str  # active key of tenant "acme"
+    prompt_cache: PromptCacheStore
 
     @property
     def services(self) -> Services:
@@ -304,11 +403,17 @@ async def running_gateway(
     health_checks: Mapping[str, HealthCheck] | None = None,
     usage: InMemoryUsageStore | None = None,
     clock: Callable[[], datetime] | None = None,
+    prompt_cache: PromptCacheStore | None = None,
 ) -> AsyncIterator[Gateway]:
-    """The app wired with fakes only (never the developer's database), lifespan started,
-    and an in-process client."""
+    """The app wired with fakes only (never the developer's database or Redis), lifespan
+    started, and an in-process client. The prompt cache runs on `clock` too."""
     provider = provider or FakeProvider()
     usage = usage if usage is not None else InMemoryUsageStore()
+    cache = (
+        prompt_cache
+        if prompt_cache is not None
+        else InMemoryPromptCacheStore(clock or utc_now)
+    )
     tenants = InMemoryTenantStore()
     _, key = await tenants.create("acme")
     app = create_app(
@@ -318,13 +423,14 @@ async def running_gateway(
         health_checks=health_checks if health_checks is not None else {},
         usage_store=usage,
         clock=clock,
+        prompt_cache_store=cache,
     )
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(
             transport=transport, base_url="http://gw"
         ) as client:
-            yield Gateway(app, client, provider, tenants, usage, key)
+            yield Gateway(app, client, provider, tenants, usage, key, cache)
 
 
 def get_services_of(app: FastAPI) -> Services:

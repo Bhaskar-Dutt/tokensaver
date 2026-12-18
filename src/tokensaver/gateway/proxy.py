@@ -1,7 +1,9 @@
 """POST /v1/chat/completions: forward to the large model, non-streaming or as SSE.
 
 Every request that passes authentication is recorded once in the request log, with the
-same fields whether it streamed or not (see `tokensaver.accounting.recorder`).
+same fields whether it streamed or not (see `tokensaver.accounting.recorder`). The prompt is
+sent as a stable prefix followed by the variable part, and the projected Claude prompt cache
+decides whether that prefix is read or written (see `tokensaver.prompting`).
 """
 
 import asyncio
@@ -27,6 +29,7 @@ from tokensaver.gateway.auth import require_tenant
 from tokensaver.gateway.errors import OpenAIError, from_provider_error, timeout_error
 from tokensaver.gateway.request_context import request_context
 from tokensaver.gateway.services import Services, get_services
+from tokensaver.prompting import PromptLayout, PromptProjection, build_layout
 from tokensaver.providers import (
     ChatCompletionRequest,
     ModelLoading,
@@ -53,12 +56,17 @@ async def chat_completions(
     tenant: Tenant = Depends(require_tenant),  # noqa: B008 - FastAPI dependency
 ) -> Response:
     services = get_services(request)
-    upstream = prepare(body, services.settings)
+    settings = services.settings
+    # One deadline for everything this request asks of the provider, prefix count included.
+    deadline = asyncio.get_running_loop().time() + settings.request_timeout_s
+    # No context block yet: the OKF context block arrives in add-grounded-answers.
+    layout = build_layout(prepare(body, settings))
+    upstream = layout.request
     context = request_context(request)
     base = UsageRecord(
         request_id=context.request_id,
         tenant_id=tenant.id,
-        model=services.settings.large_model,
+        model=settings.large_model,
         route="large",
         stream=upstream.stream,
         started_at=context.started_at,
@@ -66,19 +74,31 @@ async def chat_completions(
         status="ok",
     )
     try:
+        projection = await services.prompt_cache.project(
+            request_id=context.request_id,
+            tenant_id=tenant.id,
+            model=settings.large_model,
+            prefix=layout.prefix,
+            count_prefix=lambda: count_prefix_tokens(services, layout, deadline),
+        )
+        base = replace(base, cache=projection.cache)
         if upstream.stream:
             return await stream_response(
                 services,
                 upstream,
                 base,
+                projection=projection,
+                deadline=deadline,
                 state=request.state,
                 forward_usage=wants_usage(body),
             )
-        completion = await complete(services.provider, upstream, services.settings)
+        completion = await complete(services.provider, upstream, settings, deadline)
     except Exception as exc:
-        # Nothing reached the client: zero tokens, zero cost (design decision 9).
+        # Nothing reached the client: zero tokens, zero cost (design decision 9). The prefix
+        # is not made readable: Claude caches nothing for a request that never answered.
         await services.record(failed(base, exc))
         raise
+    await projection.response_started()
     request.state.usage = completion.usage
     if completion.usage is not None:
         await services.record(with_usage(base, completion.usage))
@@ -132,15 +152,34 @@ def prepare(body: ChatCompletionRequest, settings: Settings) -> ChatCompletionRe
     )
 
 
+async def count_prefix_tokens(
+    services: Services, layout: PromptLayout, deadline: float
+) -> int:
+    """The exact tokens of the stable prefix sent alone, within the request's deadline.
+
+    Never logged as a request of its own: Claude would not see this call.
+    """
+    provider = services.provider
+    ensure_spend_allowed(provider, services.settings)
+    try:
+        async with asyncio.timeout_at(deadline):
+            return await provider.measure_prompt_tokens(layout.prefix_request())
+    except TimeoutError as exc:
+        raise ProviderTimeout("the model did not answer in time") from exc
+
+
 # --- Non-streaming ------------------------------------------------------------------------
 
 
 async def complete(
-    provider: Provider, request: ChatCompletionRequest, settings: Settings
+    provider: Provider,
+    request: ChatCompletionRequest,
+    settings: Settings,
+    deadline: float,
 ) -> ChatCompletion:
-    """One completion within REQUEST_TIMEOUT_S, retrying once while the model loads."""
+    """One completion by `deadline` (loop time), retrying once while the model loads."""
     try:
-        async with asyncio.timeout(settings.request_timeout_s):
+        async with asyncio.timeout_at(deadline):
             try:
                 ensure_spend_allowed(provider, settings)
                 return await provider.chat(request)
@@ -197,13 +236,18 @@ async def stream_response(
     request: ChatCompletionRequest,
     base: UsageRecord,
     *,
+    projection: PromptProjection,
+    deadline: float,
     state: State,
     forward_usage: bool,
 ) -> StreamingResponse:
     """Wait for the first chunk before answering, so early failures keep a real status."""
     settings = services.settings
-    deadline = asyncio.get_running_loop().time() + settings.request_timeout_s
     first, rest = await _first_chunk(services.provider, request, settings, deadline)
+    if first is not None:
+        # The response has started: Claude would have written the prefix by now, even if
+        # the stream fails later.
+        await projection.response_started()
     accounting = StreamAccounting(base, message_chars(request), services.record)
     body = _sse(
         first,

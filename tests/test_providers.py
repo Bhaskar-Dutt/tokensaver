@@ -17,6 +17,7 @@ from tokensaver.providers import (
     ProviderBadRequest,
     ProviderTimeout,
     ProviderUpstreamError,
+    build_provider,
     estimate_tokens,
 )
 
@@ -177,3 +178,48 @@ async def test_paid_provider_refuses_calls_at_zero_spend() -> None:
         await provider.chat(request())
     with pytest.raises(PaidProviderDisabled, match="MAX_SPEND_USD=0"):
         [c async for c in provider.stream(request(stream=True))]
+
+
+# --- Ollama keep-alive (add-prompt-caching) -------------------------------------------------
+
+
+def ollama_answering(
+    keep_alive: str,
+) -> tuple[OllamaProvider, list[httpx2.Request]]:
+    """An adapter built from settings, answering chat with JSON and streams with SSE."""
+    seen: list[httpx2.Request] = []
+    events = sse(chunk_dict("Hi", first=True, finish_reason="stop"))
+
+    def answer(req: httpx2.Request) -> httpx2.Response:
+        seen.append(req)
+        if json.loads(req.content).get("stream"):
+            return httpx2.Response(
+                200, headers={"content-type": "text/event-stream"}, content=events
+            )
+        return httpx2.Response(200, json=completion_dict("Hi"))
+
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(answer))
+    settings = make_settings(ollama_keep_alive=keep_alive)
+    provider = build_provider(settings, http_client=client)
+    assert isinstance(provider, OllamaProvider)
+    return provider, seen
+
+
+async def test_ollama_calls_keep_the_model_loaded() -> None:
+    provider, seen = ollama_answering("30m")
+
+    await provider.chat(request())
+    _ = [c async for c in provider.stream(request(stream=True))]
+    await provider.measure_prompt_tokens(request())  # a prefix-only counting call
+
+    bodies = [json.loads(r.content) for r in seen]
+    assert [b["keep_alive"] for b in bodies] == ["30m", "30m", "30m"]
+    assert bodies[2]["max_tokens"] == 1
+
+
+async def test_whole_seconds_keep_alive_is_sent_as_a_number() -> None:
+    provider, seen = ollama_answering("-1")
+
+    await provider.chat(request())
+
+    assert json.loads(seen[0].content)["keep_alive"] == -1

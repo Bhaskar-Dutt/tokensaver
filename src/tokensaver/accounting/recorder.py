@@ -12,6 +12,7 @@ import anyio
 from openai.types import CompletionUsage
 
 from tokensaver.accounting.prices import (
+    CacheTTL,
     PriceTable,
     PriceTableError,
     projected_cost,
@@ -32,6 +33,20 @@ class UsageMetrics:
 
 
 @dataclass(frozen=True)
+class CacheProjection:
+    """What the projected Claude prompt cache decided for one request's stable prefix.
+
+    `cached_tokens` (a read) and `write_tokens` (a write) are the prefix's exact token
+    count, or 0 when the prefix is not cached. Pricing clamps both to the request's input
+    tokens, which matters for estimated rows.
+    """
+
+    prefix_hash: str
+    cached_tokens: int = 0
+    write_tokens: int = 0
+
+
+@dataclass(frozen=True)
 class UsageRecord:
     """What happened to one request, before pricing. Never holds message text."""
 
@@ -45,9 +60,10 @@ class UsageRecord:
     status: Status
     error_type: str | None = None
     input_tokens: int = 0
-    cached_input_tokens: int = 0
     output_tokens: int = 0
     usage_estimated: bool = False
+    # The projected prompt cache's decision; None when the request had no stable prefix.
+    cache: CacheProjection | None = None
 
 
 def estimate_text_tokens(chars: int) -> int:
@@ -56,23 +72,41 @@ def estimate_text_tokens(chars: int) -> int:
 
 
 def with_usage(record: UsageRecord, usage: CompletionUsage) -> UsageRecord:
-    """`record` with the exact input, cached-prefix and output tokens from `usage`."""
-    details = usage.prompt_tokens_details
-    cached = (details.cached_tokens or 0) if details is not None else 0
+    """`record` with the exact input and output tokens from `usage`.
+
+    The provider's own cached-token report (`prompt_tokens_details.cached_tokens`) is
+    ignored: cached-prefix and cache-write tokens come from the projected Claude cache.
+    """
     return replace(
         record,
         input_tokens=usage.prompt_tokens,
-        cached_input_tokens=min(cached, usage.prompt_tokens),
         output_tokens=usage.completion_tokens,
     )
 
 
+def cache_tokens(record: UsageRecord) -> tuple[int, int]:
+    """(cached-prefix, cache-write) tokens, clamped so together they fit in the input."""
+    if record.cache is None:
+        return 0, 0
+    cached = min(record.cache.cached_tokens, record.input_tokens)
+    written = min(record.cache.write_tokens, record.input_tokens - cached)
+    return cached, written
+
+
 def price_record(
-    prices: PriceTable, record: UsageRecord, now: float | None = None
+    prices: PriceTable,
+    record: UsageRecord,
+    now: float | None = None,
+    *,
+    ttl: CacheTTL = "5m",
 ) -> UsageRow:
-    """Price `record` into a log row. Raises `UnpricedModelError` for an unknown model."""
+    """Price `record` into a log row. Raises `UnpricedModelError` for an unknown model.
+
+    Cache writes are priced at the rate for the prompt-cache `ttl`.
+    """
     price = prices.price_for(record.model)
     cache_hit = record.route == "cache"
+    cached, written = cache_tokens(record)
     elapsed = (time.monotonic() if now is None else now) - record.started_monotonic
     return UsageRow(
         request_id=record.request_id,
@@ -85,19 +119,23 @@ def price_record(
         stand_in_model=price.model,
         price_profile=prices.profile,
         input_tokens=record.input_tokens,
-        cached_input_tokens=record.cached_input_tokens,
+        cached_input_tokens=cached,
         output_tokens=record.output_tokens,
         usage_estimated=record.usage_estimated,
         projected_cost_usd=projected_cost(
             price,
             record.input_tokens,
-            record.cached_input_tokens,
+            cached,
             record.output_tokens,
+            cache_write_input_tokens=written,
+            ttl=ttl,
             cache_hit=cache_hit,
         ),
         latency_ms=max(0, round(elapsed * 1000)),
         status=record.status,
         error_type=record.error_type,
+        cache_write_input_tokens=written,
+        prefix_hash=record.cache.prefix_hash if record.cache is not None else None,
     )
 
 
@@ -107,6 +145,8 @@ async def record_usage(
     metrics: UsageMetrics,
     record: UsageRecord,
     timeout_s: float,
+    *,
+    ttl: CacheTTL = "5m",
 ) -> bool:
     """Price and store one request's row. Never raises; True if a new row was written.
 
@@ -116,7 +156,7 @@ async def record_usage(
     cancelled request alive forever.
     """
     try:
-        row = price_record(prices, record)
+        row = price_record(prices, record, ttl=ttl)
     except (PriceTableError, ValueError):
         log.exception("usage not recorded: request_id=%s", record.request_id)
         return False
@@ -135,7 +175,8 @@ async def record_usage(
         log.error(
             "usage write timed out after %ss, usage lost: request_id=%s tenant_id=%s "
             "model=%s route=%s status=%s input_tokens=%d cached_input_tokens=%d "
-            "output_tokens=%d usage_estimated=%s projected_cost_usd=%s",
+            "cache_write_input_tokens=%d prefix_hash=%s output_tokens=%d "
+            "usage_estimated=%s projected_cost_usd=%s",
             timeout_s,
             row.request_id,
             row.tenant_id,
@@ -144,6 +185,8 @@ async def record_usage(
             row.status,
             row.input_tokens,
             row.cached_input_tokens,
+            row.cache_write_input_tokens,
+            row.prefix_hash,
             row.output_tokens,
             row.usage_estimated,
             row.projected_cost_usd,

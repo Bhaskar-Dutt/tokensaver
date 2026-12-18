@@ -83,12 +83,14 @@ scope).
   exists.
   - A value back means **read**: the entry was readable, and its lifetime now restarts from this request's start.
   - Nothing back means **write**: nothing is stored yet.
-- **Mark when the response starts:** a request projected as a write runs `SET key 1 NX PXAT <its start + ttl>`
-  when its non-streamed reply arrives, or when its stream's first chunk arrives.
+- **Mark when the response starts:** a request projected as a write runs `SET key 1 NX PX <remaining>` when its
+  non-streamed reply arrives, or when its stream's first chunk arrives. `<remaining>` is the request's start plus
+  the TTL minus now, both read from the gateway's clock. (It was `PXAT <start + ttl>` before apply. The relative
+  form gives the same expiry without depending on Redis's clock agreeing with the gateway's.)
   - From then on the entry is readable, and it lives `PROMPT_CACHE_TTL` from the start of the writing request.
   - `NX` keeps an entry that a later request has already read and refreshed.
-  - If the response starts more than the TTL after the request started, the time is already past and nothing is
-    stored, so the next request writes, as on Claude.
+  - If the response starts more than the TTL after the request started, nothing remains and nothing is stored,
+    so the next request writes, as on Claude.
   - A stream that fails after its first chunk has still marked its entry: its response had started, so Claude
     would have written the cache.
 - **Consequences:**
@@ -100,6 +102,9 @@ scope).
   `cache_write_1h`.
 - **Minimum size.** A prefix shorter than the stand-in's `min_cache_tokens` skips Redis entirely: no lookup, no
   mark.
+- **Tools only.** A stable prefix with tools but no messages cannot be counted, because the provider needs at least
+  one message. The request is served uncached with its hash. This is expected, so there is no WARNING and no
+  failure count.
 
 Alternatives considered:
 - One `SET key 1 PX <ttl> GET` at the start (the first draft of this design): one round trip, but it makes the
@@ -238,9 +243,9 @@ requires it for every model, and `ModelPrice` gains `cache_write`, `cache_write_
 
 - **Files:**
   - `scripts/bench_prompt_cache.py`, with `make bench-prompt-cache`;
-  - `scripts/bench_prompt_cache/system_prompt.md`: a synthetic support policy, at least 512 tokens, written for
+  - `scripts/bench_prompt_cache_inputs/system_prompt.md`: a synthetic support policy, at least 512 tokens, written for
     the benchmark;
-  - `scripts/bench_prompt_cache/questions.txt`: synthetic questions, cycled. No dataset or test split is read.
+  - `scripts/bench_prompt_cache_inputs/questions.txt`: synthetic questions, cycled. No dataset or test split is read.
 - **Each request:**
   - it goes through the running gateway with the `openai` client (`TOKENSAVER_BASE_URL`,
     `TOKENSAVER_API_KEY`), streaming with `max_tokens=32` to keep 50 requests to about 2 minutes on the M2;
@@ -252,6 +257,10 @@ requires it for every model, and `ModelPrice` gains `cache_write`, `cache_write_
   - the saving, and the time to first token of the first request and the median and p95 of the rest.
 - **Testable core.** The core, `run_benchmark(send, fetch_rows, ...)`, takes the send and fetch functions, so the
   scenario test runs it against the in-process gateway and the in-memory usage store.
+- **Its own tenant.** Before sending anything, the script looks up the key's tenant (by its hash, as the gateway
+  does) and stops unless it is `BENCH_TENANT` (default `bench`). Benchmark rows then never mix with a real tenant's
+  usage report. Keys are stored only as hashes, so the script cannot fetch or create one for itself: the tenant is
+  created once with `uv run tokensaver tenants create bench`.
 
 ## Risks / Trade-offs
 

@@ -30,7 +30,12 @@ class OllamaProvider(Provider):
         base_url: str,
         timeout_s: float,
         http_client: httpx2.AsyncClient | None = None,
+        keep_alive: str = "30m",
     ) -> None:
+        # Sent on every call, so the model stays loaded between requests (no cold start).
+        self._keep_alive: int | str = (
+            int(keep_alive) if keep_alive.lstrip("-").isdigit() else keep_alive
+        )
         # max_retries=0: the gateway owns the single "model loading" retry. The SDK's own
         # default of 2 retries would hide it and triple the wait on a timeout.
         self._client = openai.AsyncOpenAI(
@@ -41,8 +46,15 @@ class OllamaProvider(Provider):
             http_client=http_client,
         )
 
-    async def chat(self, request: ChatCompletionRequest) -> ChatCompletion:
+    def _split(
+        self, request: ChatCompletionRequest
+    ) -> tuple[str, list[ChatCompletionMessageParam], dict[str, Any]]:
         model, messages, extra = _split(request)
+        # The gateway's setting wins over a keep_alive the client sent.
+        return model, messages, {**extra, "keep_alive": self._keep_alive}
+
+    async def chat(self, request: ChatCompletionRequest) -> ChatCompletion:
+        model, messages, extra = self._split(request)
         try:
             return await self._client.chat.completions.create(
                 model=model, messages=messages, stream=False, extra_body=extra
@@ -53,7 +65,7 @@ class OllamaProvider(Provider):
     async def stream(
         self, request: ChatCompletionRequest
     ) -> AsyncIterator[ChatCompletionChunk]:
-        model, messages, extra = _split(request)
+        model, messages, extra = self._split(request)
         try:
             upstream = await self._client.chat.completions.create(
                 model=model,

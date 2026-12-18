@@ -11,7 +11,7 @@ import uuid
 from dataclasses import asdict, fields
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 import httpx2
@@ -21,6 +21,7 @@ from tests.fakes import (
     FailingUsageStore,
     FakeProvider,
     HangingUsageStore,
+    InMemoryPromptCacheStore,
     InMemoryTenantStore,
     InMemoryUsageStore,
     PaidFakeProvider,
@@ -34,6 +35,7 @@ from tests.fakes import (
 from tests.test_providers import ollama_with
 from tokensaver.accounting.prices import PriceTable, UnpricedModelError
 from tokensaver.accounting.recorder import (
+    CacheProjection,
     UsageMetrics,
     UsageRecord,
     estimate_text_tokens,
@@ -42,7 +44,7 @@ from tokensaver.accounting.recorder import (
 )
 from tokensaver.accounting.store import UsageRow
 from tokensaver.gateway.app import create_app
-from tokensaver.providers import ProviderUpstreamError
+from tokensaver.providers import ProviderUpstreamError, build_provider
 
 URL = "/v1/chat/completions"
 PROFILE = "claude-list-2026-12"
@@ -97,6 +99,8 @@ async def test_non_streamed_request_logs_a_complete_row() -> None:
         PROFILE,
     )
     assert (row.input_tokens, row.cached_input_tokens, row.output_tokens) == (7, 0, 3)
+    assert row.cache_write_input_tokens == 0
+    assert row.prefix_hash is None  # a user message alone has no stable prefix
     assert row.usage_estimated is False
     assert (row.route, row.cache_hit, row.stream) == ("large", False, False)
     assert (row.status, row.error_type) == ("ok", None)
@@ -541,6 +545,7 @@ async def test_local_provider_is_not_blocked_at_zero_spend() -> None:
         tenant_store=tenants,
         health_checks={},
         usage_store=InMemoryUsageStore(),
+        prompt_cache_store=InMemoryPromptCacheStore(),
     )
     async with (
         app.router.lifespan_context(app),
@@ -554,4 +559,105 @@ async def test_local_provider_is_not_blocked_at_zero_spend() -> None:
 
     assert response.status_code == 200
     assert len(seen) == 1
+    await provider.aclose()
+
+
+# --- add-prompt-caching: pricing the projected prompt cache --------------------------------
+
+
+@pytest.mark.parametrize(("ttl", "expected"), [("5m", "0.0073"), ("1h", "0.0082")])
+def test_cache_write_tokens_are_priced_at_the_cache_write_rate_for_the_ttl(
+    prices: PriceTable, ttl: Literal["5m", "1h"], expected: str
+) -> None:
+    # claude-sonnet-5-5: 2.00 input, 2.50 5-minute write, 4.00 1-hour write, 10.00 output.
+    record = a_record(
+        input_tokens=1_000,
+        output_tokens=500,
+        cache=CacheProjection("p" * 64, write_tokens=600),
+    )
+
+    row = price_record(prices, record, ttl=ttl)
+
+    assert (row.input_tokens, row.cache_write_input_tokens) == (1_000, 600)
+    assert row.cached_input_tokens == 0
+    assert row.projected_cost_usd == Decimal(expected)
+
+
+async def test_the_providers_cached_token_report_is_not_used_for_cost() -> None:
+    usage = {
+        "prompt_tokens": 632,
+        "completion_tokens": 10,
+        "total_tokens": 642,
+        "prompt_tokens_details": {"cached_tokens": 621},
+    }
+    async with running_gateway(FakeProvider(Reply(usage=usage))) as gw:
+        response = await gw.client.post(URL, json=chat(), headers=gw.auth())
+
+    assert response.status_code == 200
+    (row,) = gw.usage.rows
+    assert row.prefix_hash is None
+    assert (row.cached_input_tokens, row.cache_write_input_tokens) == (0, 0)
+    assert row.projected_cost_usd == cost(632, 10)
+
+
+@pytest.mark.parametrize(
+    ("input_tokens", "cache", "expected"),
+    [
+        (100, CacheProjection("h", cached_tokens=600), (100, 0)),
+        (100, CacheProjection("h", write_tokens=600), (0, 100)),
+        (0, CacheProjection("h", write_tokens=600), (0, 0)),
+        (700, CacheProjection("h", cached_tokens=600), (600, 0)),
+    ],
+)
+def test_projected_cache_tokens_are_clamped_to_the_input(
+    prices: PriceTable,
+    input_tokens: int,
+    cache: CacheProjection,
+    expected: tuple[int, int],
+) -> None:
+    row = price_record(prices, a_record(input_tokens=input_tokens, cache=cache))
+
+    assert (row.cached_input_tokens, row.cache_write_input_tokens) == expected
+    assert row.prefix_hash == "h"
+
+
+async def test_client_keep_alive_is_replaced_by_the_gateway_setting() -> None:
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json=completion_dict("Hi"))
+
+    seen: list[httpx2.Request] = []
+
+    def record(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return answer(request)
+
+    settings = make_settings(ollama_keep_alive="30m")
+    provider = build_provider(
+        settings, http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(record))
+    )
+    tenants = InMemoryTenantStore()
+    _, key = await tenants.create("dev")
+    app = create_app(
+        settings,
+        provider=provider,
+        tenant_store=tenants,
+        health_checks={},
+        usage_store=InMemoryUsageStore(),
+        prompt_cache_store=InMemoryPromptCacheStore(),
+    )
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://gw"
+        ) as client,
+    ):
+        response = await client.post(
+            URL,
+            json=chat(keep_alive=-1),
+            headers={"Authorization": f"Bearer {key}"},
+        )
+
+    assert response.status_code == 200
+    (upstream,) = seen
+    assert json.loads(upstream.content)["keep_alive"] == "30m"
     await provider.aclose()

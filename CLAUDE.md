@@ -89,4 +89,5 @@ guardrails, reliability, evals, observability.
 
 ## Commands
 make up | make up-obs | make down | make db-migrate | make run | make test | make test-ollama | make lint | make okf-validate
+make bench-prompt-cache (needs `make run` and the `bench` tenant's key in TOKENSAVER_API_KEY)
 make eval-fast (PR suite) | make eval-nightly + Colab judging + make eval-import | make final-eval (once, at the end)
