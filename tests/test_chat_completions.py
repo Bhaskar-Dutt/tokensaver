@@ -67,6 +67,22 @@ async def test_revoked_key_is_rejected_with_401() -> None:
     assert gw.provider.calls == []
 
 
+async def test_the_old_key_is_rejected_after_rotate() -> None:
+    async with running_gateway(FakeProvider(Reply("Hello"))) as gw:
+        old_key = gw.key
+        tenant, new_key, _ = await gw.tenants.rotate("acme")
+        rejected = await gw.client.post(URL, json=HI, headers=gw.auth(old_key))
+        calls_after_rejection = len(gw.provider.calls)
+        accepted = await gw.client.post(URL, json=HI, headers=gw.auth(new_key))
+
+    assert rejected.status_code == 401
+    assert rejected.json()["error"]["code"] == "invalid_api_key"
+    assert calls_after_rejection == 0
+    assert accepted.status_code == 200
+    (row,) = gw.usage.rows
+    assert row.tenant_id == tenant.id
+
+
 # --- chat-completions-api: requests and responses -----------------------------------------
 
 

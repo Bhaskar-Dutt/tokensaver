@@ -208,11 +208,21 @@ and the in-process counter `prompt_cache_projection_failures_total` rises by one
 ## Tenants
 
 ```bash
-uv run tokensaver tenants create <name>   # new tenant; prints its key once
-uv run tokensaver tenants revoke <name>   # the key stops working immediately
+uv run tokensaver tenants create <name>                 # new tenant; prints its key once
+uv run tokensaver tenants revoke <name>                 # the key stops working immediately
+uv run tokensaver tenants rotate <name>                 # new key, printed once; the old key stops working immediately
+uv run tokensaver tenants rotate <name> --reactivate    # the same for a revoked tenant, which becomes active again
 ```
 
 Keys are `ts_` plus 32 random bytes. Only their SHA-256 digest is stored, in the PostgreSQL `tenants` table.
+
+`rotate` keeps the tenant's id, so its request log and usage report stay attached. A revoked tenant may have been
+revoked on purpose, so `rotate` refuses it unless `--reactivate` is given. Without the flag, and for an unknown
+tenant, it exits with status 1 and changes nothing. The new key is printed only on standard output, never logged.
+
+Each tenant row records in `key_rotated_at` (UTC) when its current key was issued: `create` sets it to the creation
+time and `rotate` to the rotation time; `revoke` leaves it alone. No command shows it yet; read it with SQL, for
+example `SELECT name, key_rotated_at FROM tenants;`.
 
 ## Configuration
 

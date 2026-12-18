@@ -26,6 +26,7 @@ from tokensaver.tenants import (
     Tenant,
     TenantExistsError,
     TenantNotFoundError,
+    TenantRevokedError,
     generate_key,
     hash_key,
 )
@@ -268,6 +269,21 @@ class InMemoryTenantStore:
             raise TenantNotFoundError(f"no such tenant: {name}")
         tid, digest, _ = self._rows[name]
         self._rows[name] = (tid, digest, True)
+
+    async def rotate(
+        self, name: str, *, reactivate: bool = False
+    ) -> tuple[Tenant, str, bool]:
+        if name not in self._rows:
+            raise TenantNotFoundError(f"no such tenant: {name}")
+        tid, _, revoked = self._rows[name]
+        if revoked and not reactivate:
+            raise TenantRevokedError(
+                f"tenant {name} is revoked; pass --reactivate to rotate its key and "
+                "make it active again"
+            )
+        key = generate_key()
+        self._rows[name] = (tid, hash_key(key), False)
+        return Tenant(id=tid, name=name), key, revoked
 
 
 # --- Request log -------------------------------------------------------------------------

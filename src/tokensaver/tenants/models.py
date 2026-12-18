@@ -18,3 +18,7 @@ class TenantRow(Base):
         DateTime(timezone=True), server_default=func.now()
     )
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When the current key was issued: set by create (the default) and by rotate.
+    key_rotated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )

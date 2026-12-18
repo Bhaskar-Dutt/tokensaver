@@ -3,9 +3,9 @@
 import hashlib
 import secrets
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Protocol, cast
 
-from sqlalchemy import func, select, update
+from sqlalchemy import Table, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -26,6 +26,10 @@ class TenantExistsError(Exception):
 
 class TenantNotFoundError(Exception):
     """No tenant has that name."""
+
+
+class TenantRevokedError(Exception):
+    """The tenant is revoked, and rotating its key was not asked to reactivate it."""
 
 
 def generate_key() -> str:
@@ -49,6 +53,14 @@ class TenantStore(Protocol):
 
     async def revoke(self, name: str) -> None:
         """Revoke the tenant's key."""
+        ...
+
+    async def rotate(
+        self, name: str, *, reactivate: bool = False
+    ) -> tuple[Tenant, str, bool]:
+        """Give the tenant a new key and return it (shown once, never stored), with whether
+        the tenant had been revoked. Every previous key stops working. A revoked tenant is
+        rotated, and made active again, only with `reactivate`."""
         ...
 
 
@@ -86,3 +98,47 @@ class PostgresTenantStore:
             await session.commit()
         if result.rowcount == 0:  # type: ignore[attr-defined]
             raise TenantNotFoundError(f"no such tenant: {name}")
+
+    async def rotate(
+        self, name: str, *, reactivate: bool = False
+    ) -> tuple[Tenant, str, bool]:
+        key = generate_key()
+        tenants = cast(Table, TenantRow.__table__)
+        # The row as it was before the update: RETURNING sees the row after the SET, and
+        # PostgreSQL 16 has no RETURNING OLD. FOR UPDATE holds the row from read to write.
+        old = (
+            select(tenants.c.id, tenants.c.revoked_at)
+            .where(tenants.c.name == name)
+            .with_for_update()
+            .cte("old")
+        )
+        conditions = [tenants.c.id == old.c.id]
+        if not reactivate:
+            conditions.append(old.c.revoked_at.is_(None))
+        statement = (
+            update(tenants)
+            .where(*conditions)
+            .values(key_hash=hash_key(key), key_rotated_at=func.now(), revoked_at=None)
+            .returning(
+                tenants.c.id,
+                tenants.c.name,
+                old.c.revoked_at.is_not(None).label("was_revoked"),
+            )
+        )
+        async with self._sessions() as session:
+            row = (await session.execute(statement)).first()
+            if row is None:
+                # Nothing changed; this read only words the error.
+                revoked = (
+                    await session.execute(
+                        select(tenants.c.revoked_at).where(tenants.c.name == name)
+                    )
+                ).first()
+                if revoked is None:
+                    raise TenantNotFoundError(f"no such tenant: {name}")
+                raise TenantRevokedError(
+                    f"tenant {name} is revoked; pass --reactivate to rotate its key and "
+                    "make it active again"
+                )
+            await session.commit()
+        return Tenant(id=row.id, name=row.name), key, row.was_revoked
