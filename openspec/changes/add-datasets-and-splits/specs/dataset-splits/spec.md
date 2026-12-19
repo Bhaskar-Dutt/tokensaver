@@ -67,12 +67,12 @@ text, so a rerun reads the cached vectors instead of embedding again. A batch si
 - **THEN** it exits with an error naming `EMBEDDING_BATCH_SIZE` and the limit of 32, and embeds nothing
 
 ### Requirement: Near-duplicate clusters
-Queries whose embeddings have a cosine similarity above 0.9 SHALL be in the same cluster, transitively, and a
-query with no such neighbour MUST be a cluster of its own. A cluster's id MUST be the smallest query id among its
+Queries whose embeddings have a cosine similarity of 0.98 or more SHALL be in the same cluster, transitively, and
+a query with no such neighbour MUST be a cluster of its own. A cluster's id MUST be the smallest query id among its
 members, so it does not depend on the order of the rows. Bitext and Arena queries MUST be clustered together.
 
 #### Scenario: Near-duplicates share a cluster
-- **GIVEN** queries a, b, c and d where a–b and b–c have cosine 0.95, a–c has 0.85, and d has at most 0.90 with each of them
+- **GIVEN** queries a, b, c and d where a–b and b–c have cosine 0.99, a–c has 0.97, and d has below 0.98 with each of them
 - **WHEN** the queries are clustered
 - **THEN** a, b and c share one cluster, and d is a cluster of its own
 
@@ -90,7 +90,7 @@ Bitext, 333 Arena) MUST be marked `in_final_replay`. Queries of a replay cluster
 - **GIVEN** the replay set and the train and validation splits
 - **WHEN** they are compared
 - **THEN** they share no query id, no cluster and no normalized query text
-- **AND** no replay query has a cosine above 0.9 with any train or validation query, and the same holds for the test split
+- **AND** no replay query has a cosine of 0.98 or more with any train or validation query, and the same holds for the test split
 
 #### Scenario: Replay set has the requested size and final subset
 - **GIVEN** prepared Bitext and Arena queries and a seed
@@ -99,10 +99,10 @@ Bitext, 333 Arena) MUST be marked `in_final_replay`. Queries of a replay cluster
 - **AND** exactly 667 Bitext and 333 Arena queries are marked `in_final_replay`, the same ones for the same seed
 
 ### Requirement: Grouped stratified splits
-The queries outside the replay set SHALL be split into train, validation and test (70/15/15) so that every query of
-a cluster lands in the same split, stratified by Bitext intent with Arena as one stratum. The same inputs, cached
-embeddings and seed MUST give identical splits. Each multi-turn chat MUST take the split of its first turn and is
-left out when that turn is in the replay set.
+Queries outside the replay set SHALL be split 70/15/15 into train, validation and test, every cluster whole,
+stratified by Bitext intent (Arena one stratum), each query counted in its own stratum. A cluster over 15% of its
+stratum MUST go to train. Same inputs, embeddings and seed MUST give identical splits. A chat MUST take its first
+turn's split, and is left out when that turn is in the replay set.
 
 #### Scenario: No cluster appears in two splits
 - **GIVEN** the train, validation, test and replay splits
@@ -115,18 +115,38 @@ left out when that turn is in the replay set.
 - **THEN** both runs assign every query to the same split and write byte-identical manifests
 
 #### Scenario: Each stratum is split close to 70/15/15
-- **GIVEN** prepared queries in several strata
+- **GIVEN** prepared queries in several strata, each cluster at most 15% of its stratum
 - **WHEN** the splits are built
-- **THEN** each stratum's train, validation and test shares are each within 3 percentage points of 70, 15 and 15, and the overall shares within 1 point
+- **THEN** each stratum's train, validation and test shares are each within 2 percentage points of 70, 15 and 15
+
+#### Scenario: A cluster larger than the validation or test share goes to train
+- **GIVEN** a stratum in which one cluster holds 40% of the queries
+- **WHEN** the splits are built
+- **THEN** that cluster is in train, and the stratum's validation and test shares are each at least 10%
+
+#### Scenario: A stratum whose largest cluster does not fit in train fails the run
+- **GIVEN** a stratum in which one cluster holds 80% of the queries
+- **WHEN** the splits are built
+- **THEN** the run exits with an error naming the stratum and its largest cluster's share, and writes no manifest
 
 #### Scenario: A multi-turn chat follows the split of its first turn
 - **GIVEN** multi-turn chats whose first turns are in train, test and the replay set
 - **WHEN** the chats are assigned to splits
 - **THEN** the first two get train and test, and the third is left out
 
+### Requirement: Split balance check
+Before anything is written, every stratum's largest cluster SHALL fit in train (at most 70% of the stratum), and
+validation and test MUST each hold at least 10% of every stratum; a stratum whose clusters are all at most 15% of
+it MUST be within 2 points of 70/15/15. Any miss MUST fail the run with the stratum and its shares.
+
+#### Scenario: Split shares are checked before writing
+- **GIVEN** an assignment in which one stratum's test share is 8%
+- **WHEN** the balance check runs
+- **THEN** it exits with an error naming that stratum and its train, validation and test shares
+
 ### Requirement: QQP pair splits
 The QQP pairs SHALL be split into train, validation and test (70/15/15), kept apart from the query splits, so that
-no question cluster (cosine above 0.9, as for queries) spans two splits, stratified by the duplicate label. The
+no question cluster (cosine of 0.98 or more, as for queries) spans two splits, stratified by the duplicate label. The
 duplicate share of each split MUST be within 2 percentage points of the sample's.
 
 #### Scenario: No question cluster spans two QQP splits
@@ -135,10 +155,10 @@ duplicate share of each split MUST be within 2 percentage points of the sample's
 - **THEN** every question cluster appears in exactly one split, and each split's duplicate share is within 2 points of the whole sample's
 
 ### Requirement: Leakage check and data card
-After splitting, a leakage check SHALL count clusters in more than one split, replay queries found in another split
-and the highest replay-to-train-or-validation cosine; any leak MUST fail the run and write nothing. A clean run MUST
-write `data/README.md` with counts per split and source, revisions, licences, seed, rows dropped by reason, the check's result, peak memory
-and the SHA-256 fingerprints of the raw files, prepared datasets, embeddings and manifest.
+A leakage check SHALL count clusters in more than one split, replay queries found in another split and the highest
+replay-to-train-or-validation cosine, which MUST be below 0.98 (allowing a float rounding margin of 1e-5); any leak MUST fail the run and write nothing. A clean
+run MUST write `data/README.md` with counts per split and source, revisions, licences, seed, drops, the check,
+peak memory, fingerprints, and the threshold's evidence.
 
 #### Scenario: Data card reports counts per split and the leakage check
 - **GIVEN** a clean run of the pipeline
@@ -146,6 +166,7 @@ and the SHA-256 fingerprints of the raw files, prepared datasets, embeddings and
 - **THEN** it lists each source's revision and licence, the row counts per split and per source including the replay set and its `in_final_replay` subset, the seed, the peak memory, and a leakage check with zero shared clusters, zero replay overlap and the highest replay cosine
 - **AND** it lists the Arena prompts dropped for each reason (not English, unparseable, empty, too long), each count equal to the prepare step's
 - **AND** it lists a SHA-256 fingerprint for every raw file, every prepared dataset, the embedding vectors and the manifest
+- **AND** it states the 0.98 threshold with the evidence for it (same-intent pair counts and sample pairs per cosine band), that typo variants just below 0.98 may cross splits, that Bitext is templated so paraphrase-level overlap across splits is expected and its scores are optimistic, and that Arena is the harder test
 
 #### Scenario: A leak fails the run
 - **GIVEN** splits in which one cluster appears in both train and test
@@ -153,7 +174,7 @@ and the SHA-256 fingerprints of the raw files, prepared datasets, embeddings and
 - **THEN** it exits with an error naming the cluster and the two splits, and writes no manifest and no data card
 
 ### Requirement: Committed manifest is the record of the splits
-`data/splits/manifest.parquet` (source, row id, cluster id, split) SHALL be the record of the splits. When it
+`data/splits/manifest.parquet` (source, row id, cluster id, split, in final replay) SHALL be the record of the splits. When it
 exists, the split step MUST take every assignment from it and MUST NOT write a new one; new splits are computed only
 when no manifest exists. Prepared data or a manifest whose fingerprint differs from the data card, or a rebuild that
 disagrees with the manifest, MUST fail without changing any file.

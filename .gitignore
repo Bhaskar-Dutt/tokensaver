@@ -9,6 +9,8 @@ data/raw/*
 !data/raw/.gitkeep
 data/llm_cache/*
 !data/llm_cache/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
 models/*.bin
 models/*.safetensors
 tools/okf/

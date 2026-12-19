@@ -6,15 +6,16 @@ that commit with the `datasets` library, and writes:
 - `data/raw/bitext/REVISION`: JSON with the dataset id, the full commit hash, the row count, the
   sorted intent and category names, and the licence from the dataset card.
 
-`data/raw/` is ignored by git. Running the script again at the same commit rewrites the same files.
-Pass `--revision <sha>` to download a specific commit instead of the current one.
+`data/raw/` is ignored by git. A rerun downloads the commit already recorded in `REVISION` (the knowledge
+bundle cites it), never the newest; pass `--revision <sha>` to take another one.
 """
 
 import argparse
-import json
 import sys
 from pathlib import Path
 from typing import Any
+
+from tokensaver.data.revisions import resolve, revision_to_fetch, write_revision
 
 DATASET_ID = "bitext/Bitext-customer-support-llm-chatbot-training-dataset"
 DEFAULT_OUT = Path("data/raw/bitext")
@@ -36,17 +37,8 @@ def revision_record(
 
 def download(dataset_id: str, out_dir: Path, revision: str | None) -> dict[str, Any]:
     from datasets import load_dataset
-    from huggingface_hub import HfApi
 
-    info = HfApi().dataset_info(dataset_id, revision=revision)
-    sha = info.sha
-    if not sha:
-        raise RuntimeError(f"the Hub returned no commit hash for {dataset_id}")
-    card = info.card_data
-    license_id = card.get("license") if card is not None else None
-    if isinstance(license_id, list):
-        license_id = ",".join(str(item) for item in license_id)
-
+    sha, license_id = resolve(dataset_id, revision_to_fetch(out_dir, revision))
     split = load_dataset(dataset_id, revision=sha, split="train")
     out_dir.mkdir(parents=True, exist_ok=True)
     parquet = out_dir / f"bitext-{sha[:12]}.parquet"
@@ -55,9 +47,7 @@ def download(dataset_id: str, out_dir: Path, revision: str | None) -> dict[str, 
     columns = split.select_columns(["intent", "category"]).to_list()
     record = revision_record(dataset_id, sha, license_id, columns)
     record["parquet"] = parquet.name
-    (out_dir / "REVISION").write_text(
-        json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    write_revision(out_dir, record)
     return record
 
 
@@ -67,7 +57,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     parser.add_argument(
-        "--revision", default=None, help="a commit hash; default: the current commit"
+        "--revision",
+        default=None,
+        help="a commit hash; default: the pinned one, else the newest",
     )
     args = parser.parse_args(argv)
     record = download(DATASET_ID, args.out, args.revision)

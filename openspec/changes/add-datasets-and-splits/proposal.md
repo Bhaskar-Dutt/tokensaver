@@ -26,18 +26,22 @@ tuning.
   - QQP pairs: a seeded sample of 40,000 labelled pairs from GLUE train and validation.
 - **Embeddings** with `EMBEDDING_MODEL` (bge-small) on `EMBEDDING_DEVICE` (mps, CPU fallback) in batches of at
   most 32, cached on disk so later steps never embed twice and a rerun reads the same vectors.
-- **Near-duplicate clusters:** queries whose cosine similarity is above 0.9 share a cluster, transitively.
+- **Near-duplicate clusters:** queries whose cosine similarity is 0.98 or more share a cluster, transitively.
+  The threshold was chosen from samples of same-intent pairs per cosine band (design decision 5): at 0.98 and
+  above pairs are trivial variants, below it real rephrasings, which may cross splits.
 - **Replay holdout:** 3,000 queries (2,000 Bitext, stratified by intent, and 1,000 Arena) taken as whole clusters
   before splitting, into `data/processed/replay_test.parquet`. A seeded, proportional subset of 1,000 of them
   (667 Bitext, 333 Arena) is marked `in_final_replay`: that subset is what `make final-eval` replays, so the
   final replay stays within the 1,000-query limit of the M2, while all 3,000 stay out of every other split.
 - **Splits:** the remaining Bitext and Arena queries go to train, validation and test (70/15/15), grouped so a
-  cluster never spans two splits and stratified by Bitext intent (Arena is one stratum). Each multi-turn chat takes
+  cluster never spans two splits and stratified by Bitext intent (Arena is one stratum). A cluster larger than the
+  validation or test share goes to train; a balance check requires every intent's largest cluster to fit in train
+  and validation and test to keep at least 10% each. Each multi-turn chat takes
   the split of its first turn; chats whose first turn is in the replay set are left out.
 - **QQP pair splits:** the 40,000 pairs are split 70/15/15 so that no question cluster spans two splits,
   stratified by the duplicate label. They are kept apart from the query splits.
-- **Committed record of the splits:** `data/splits/manifest.parquet` (source, row id, cluster id, split; a few
-  MB, no text) and the data card `data/README.md`: sources, revisions and licences, counts per split and per
+- **Committed record of the splits:** `data/splits/manifest.parquet` (source, row id, cluster id, split, in final
+  replay; a few MB, no text) and the data card `data/README.md`: sources, revisions and licences, counts per split and per
   source, the leakage check result, the seed, the peak memory of the run, and SHA-256 fingerprints of the raw
   files, prepared datasets, embeddings and manifest.
 - **The manifest decides:** when it exists, the split step takes every assignment from it and only checks and

@@ -298,6 +298,49 @@ uv run tokensaver okf unverify procedures/cancel-order                  # withdr
   `None` for a missing target, a cycle, or a deprecated concept with no replacement.
 - `content_hash(body)` is the body hash used by the lock.
 
+## Datasets
+
+`make data` downloads and prepares the evaluation data, then splits it. The data card, `data/README.md`, is
+written by the split step. It records the sources, the counts per split, the leakage check and the
+SHA-256 fingerprints of every input. Everything under `data/raw/` and `data/processed/` is gitignored. Only the
+card and the split manifest are committed.
+
+| Source | Hugging Face dataset | Licence | What is kept |
+|---|---|---|---|
+| Bitext customer support | `bitext/Bitext-customer-support-llm-chatbot-training-dataset` | cdla-sharing-1.0 | every row: query, intent, category and answer |
+| Chatbot Arena | `lmarena-ai/arena-human-preference-55k` | apache-2.0 | English first-turn prompts up to 2,000 characters, plus the multi-turn chats (for compression tests) |
+| GLUE QQP | `nyu-mll/glue` (`qqp`) | other | a seeded sample of 40,000 question pairs |
+
+Each download is pinned to the commit recorded in its `REVISION` file. A rerun fetches the same commit.
+QQP is used under Quora's dataset terms and is not redistributed; only row ids are committed.
+
+**Steps.** `make data` runs `scripts/download_datasets.py` and then `scripts/prepare_datasets.py`, in separate
+processes. The second script runs `prepare`, then `embed`, then `split`. The seed is `SEED ?= 42`. Each step must
+peak under 2 GiB of memory, or its output is not recorded as complete. `embed` encodes every distinct text once
+with `EMBEDDING_MODEL` (mps, batch size at most 32). It caches the vectors under `data/processed/embeddings/`,
+so a rerun encodes only new texts.
+
+**Splits.** Near-duplicates are queries with a cosine of 0.98 or more, joined into connected components. The
+card shows the band samples this threshold was chosen from. Clusters are never split. The splits are 70/15/15
+within each Bitext intent, and Arena is one stratum. A cluster larger than 15% of its stratum goes to train. The
+files in `data/processed/` are:
+
+- `queries_{train,validation,test}.parquet`: Bitext and Arena queries;
+- `replay_test.parquet`: the final replay set, 2,000 Bitext and 1,000 Arena queries held out of every other split;
+- `chats_{train,validation,test}.parquet`: multi-turn chats, each in its first turn's split;
+- `qqp_{train,validation,test}.parquet`: QQP pairs, grouped so that no question cluster spans two splits.
+
+`make final-eval` replays only the 1,000 replay queries marked `in_final_replay` (667 Bitext and 333 Arena).
+Tune on validation data only. Test files and `replay_test.parquet` are read only by `make final-eval`, never by
+PR or nightly evals. Bitext is templated, so its scores are optimistic, and Arena is the harder test. Results
+are reported per source.
+
+**The manifest decides.** `data/splits/manifest.parquet` lists every row's source, id, cluster, split and
+`in_final_replay` flag. While it exists, `split` uses it instead of recomputing anything. It first checks that the
+manifest and the prepared data match the fingerprints in the card. Any mismatch is an error and nothing is
+overwritten. `uv run python scripts/prepare_datasets.py split --verify-rebuild` also recomputes the splits and
+fails if they disagree with the manifest.
+
 ## Configuration
 
 All settings come from `.env` (see `.env.example`).
@@ -320,6 +363,9 @@ All settings come from `.env` (see `.env.example`).
 | `REQUEST_TIMEOUT_S` | `60` | whole-request deadline |
 | `MODEL_LOADING_RETRY_DELAY_S` | `3` | wait before the single model-loading retry |
 | `HEALTHZ_TIMEOUT_S` | `2` | per-check limit for `/healthz` |
+| `EMBEDDING_MODEL` | (required by `make data`) | sentence-transformers model for query embeddings |
+| `EMBEDDING_DEVICE` | `mps` | embedding device; falls back to CPU with a warning when mps is missing |
+| `EMBEDDING_BATCH_SIZE` | `32` | embedding batch size, 1 to 32 |
 
 ## Development
 
@@ -329,6 +375,7 @@ make test-ollama  # smoke test against the real local model
 make lint         # ruff check, ruff format --check, mypy
 make okf-validate # the knowledge bundle against OKF 0.3, with --strict
 make data-bitext  # download the Bitext dataset at its pinned revision into data/raw/bitext/
+make data         # all datasets: pinned downloads, prepare, embed, split (SEED ?= 42); see Datasets
 make bench-prompt-cache  # 50 streaming requests through the running gateway (`make run`):
                          # projected prompt-cache saving and time to first token
 ```

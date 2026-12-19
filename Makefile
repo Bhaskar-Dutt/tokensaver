@@ -1,4 +1,4 @@
-.PHONY: up up-obs down run db-migrate test test-ollama lint okf-validate data-bitext bench-prompt-cache eval-fast eval-nightly eval-import final-eval
+.PHONY: up up-obs down run db-migrate test test-ollama lint okf-validate data-bitext data bench-prompt-cache eval-fast eval-nightly eval-import final-eval
 
 up:
 	docker compose up -d
@@ -32,6 +32,16 @@ okf-validate:
 
 data-bitext:
 	uv run python scripts/download_bitext.py
+
+# The whole data pipeline (add-datasets-and-splits): pinned downloads, then prepare, embed and split, each in
+# its own process under a 2 GiB peak-memory limit. An existing data/splits/manifest.parquet decides the splits.
+SEED ?= 42
+data: data-bitext
+	uv run python scripts/download_datasets.py arena
+	uv run python scripts/download_datasets.py qqp
+	uv run python scripts/prepare_datasets.py --seed $(SEED) prepare
+	uv run python scripts/prepare_datasets.py --seed $(SEED) embed
+	uv run python scripts/prepare_datasets.py --seed $(SEED) split
 
 eval-fast:
 	uv run python -m tokensaver.evals.run --suite pr

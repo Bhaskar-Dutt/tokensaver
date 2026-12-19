@@ -33,10 +33,12 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "datasets>=5.2.0",
+    "langdetect>=1.0.9",
     "mypy>=2.4.1",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
     "ruff>=0.17.7",
+    "sentence-transformers>=6.3.0",
     "types-pyyaml>=6.0.12.20261217",
 ]
 
@@ -58,6 +60,6 @@ extend-exclude = ["tools", "notebooks", ".claude"]
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-# Dev-only data libraries without type information, imported only by scripts/.
-module = ["datasets", "datasets.*", "pyarrow", "pyarrow.*"]
+# Dev-only data libraries without type information, imported only by scripts/ and tokensaver.data.
+module = ["datasets", "datasets.*", "pyarrow", "pyarrow.*", "pandas", "pandas.*", "langdetect", "langdetect.*"]
 ignore_missing_imports = true

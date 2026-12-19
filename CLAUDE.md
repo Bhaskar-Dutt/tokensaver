@@ -78,9 +78,13 @@ guardrails, reliability, evals, observability.
   settle after, release on failure. Policies: `block` (429 budget_exceeded) or `degrade` (small model only).
 
 ## Evals and data hygiene
-- Splits are grouped by near-duplicate clusters (cosine > 0.9) and stratified by intent.
+- Splits are grouped by near-duplicate clusters (cosine >= 0.98, chosen from same-intent band samples; see
+  `data/README.md`) and stratified by intent. The leakage check uses the same threshold.
 - Tune only on validation data. Test splits are read only by `make final-eval`.
-- The final replay set (`data/processed/replay_test.parquet`) is never used by PR or nightly evals.
+- The final replay set (`data/processed/replay_test.parquet`) holds out 3,000 queries (2,000 Bitext, 1,000 Arena);
+  `make final-eval` replays its 1,000-query `in_final_replay` subset. It is never used by PR or nightly evals.
+- `data/splits/manifest.parquet` is the record of the splits. Never delete or regenerate it without the reviewer's
+  approval; a fingerprint or rebuild mismatch is an error to report, not to work around.
 - Report every headline number as mean and range over 3 runs, with judge-vs-human agreement.
 
 ## Decisions
@@ -100,5 +104,6 @@ guardrails, reliability, evals, observability.
 make up | make up-obs | make down | make db-migrate | make run | make test | make test-ollama | make lint | make okf-validate
 make bench-prompt-cache (needs `make run` and the `bench` tenant's key in TOKENSAVER_API_KEY)
 make data-bitext (download the Bitext dataset at its pinned revision into data/raw/bitext/)
+make data (pinned downloads of all datasets, then prepare, embed and split; SEED ?= 42; peak memory under 2 GiB per step)
 uv run tokensaver okf verify <concept> --by <name> | uv run tokensaver okf unverify <concept> (reviewer only, interactive)
 make eval-fast (PR suite) | make eval-nightly + Colab judging + make eval-import | make final-eval (once, at the end)
