@@ -10,18 +10,17 @@ import re
 import subprocess
 import sys
 from datetime import timedelta
-from pathlib import Path
 from typing import Any
 
 import pytest
 
+from tests.conftest import REPO_ROOT
 from tokensaver.okf import Bundle, load_bundle, unsupported_facts
 from tokensaver.okf.bundle import split_frontmatter
 from tokensaver.okf.facts import cited_intents, claim_text
 
 pytestmark = pytest.mark.usefixtures("no_network")
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
 KNOWLEDGE = REPO_ROOT / "knowledge"
 EVIDENCE_FILE = REPO_ROOT / "tests" / "fixtures" / "bitext_evidence.json"
 VALIDATOR = (

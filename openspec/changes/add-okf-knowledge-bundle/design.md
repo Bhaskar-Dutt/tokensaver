@@ -155,8 +155,8 @@ Alternatives considered:
 ### 4. Loader: `src/tokensaver/okf/`
 
 - **`bundle.py`:**
-  - frozen dataclasses `Source(id, resource, title)`, `Actor` (a string kept as written), `Event(by, at)`, and
-    `Concept`, which holds:
+  - frozen dataclasses `Source(id, resource, title)`, `Event(by, at)` and `Concept`; actors are kept as plain
+    strings in `Event.by`, exactly as written. `Concept` holds:
     - `id` (path without `.md`, using `/`) and `path`;
     - `type`, `description` and `tags` (a tuple);
     - `sources`, `generated: Event | None` and `verified: tuple[Event, ...]`;

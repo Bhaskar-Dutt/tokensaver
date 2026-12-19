@@ -1,5 +1,16 @@
 # Log
 
+## 2026-12-19
+
+* Reviewed: all 29 concepts verified by `human:Boss` with `tokensaver okf verify`; each body hash is recorded in
+  `verified.lock`.
+* `procedures/create-account`, `procedures/place-order`, `procedures/get-invoice`, `procedures/get-refund` and
+  `procedures/recover-password` were re-verified after body edits.
+* The bodies of `procedures/create-account`, `procedures/place-order`, `procedures/get-invoice` and
+  `procedures/get-refund` were edited after stamping (claims found in under 1% of the cited answers were removed)
+  and verified afterwards. Their `generated` values were kept, not restamped: a new `generated.at` later than the
+  verification would make it outdated and the concepts unusable.
+
 ## 2026-12-18
 
 * Created the bundle from the Bitext customer support dataset, `bitext/Bitext-customer-support-llm-chatbot-training-dataset`, at revision `430d1a89bd93bd1fa23c16f29dd53e73f0087443`

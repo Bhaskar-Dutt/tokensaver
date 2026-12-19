@@ -7,8 +7,8 @@ cost without losing answer quality. It runs entirely on local models through Oll
 **Current state:** the baseline proxy. Every request goes to the large model (`LARGE_MODEL`). This is the
 large-model-only baseline that later savings (caching, routing, compression) are measured against. Every
 request is logged with its tokens and its projected cost at Claude list prices.
-A support knowledge base (`knowledge/`, see below) is written and awaits human review; the gateway does not use it
-yet.
+A support knowledge base (`knowledge/`, see below) is written and reviewed: all 29 concepts are verified. The gateway
+does not use it yet.
 
 ## Quickstart
 
