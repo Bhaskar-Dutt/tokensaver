@@ -11,6 +11,9 @@ generated:
   by: "claude-code/claude-opus-5-5"
   at: "2026-12-18T19:19:58+05:30"
 stale_after: "2027-03-18T19:19:58+05:30"
+verified:
+  - by: "human:Boss"
+    at: "2026-12-18T20:05:34+05:30"
 ---
 
 A customer changes a shipping address in their account settings, or gives the new address to the assistant.[^bitext-change-shipping-address]

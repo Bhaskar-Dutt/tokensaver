@@ -10,7 +10,7 @@ Steps a customer follows for one task each.
 * [Check a cancellation fee](check-cancellation-fee.md) - How a customer finds the fee that applies if they cancel or end their contract early.
 * [Check accepted payment methods](check-payment-methods.md) - How a customer sees which payment methods they can use.
 * [Choose a delivery option](delivery-options.md) - How a customer sees the delivery methods available for an item and chooses one.
-* [Create an account](create-account.md) - How a customer opens a new account, for themselves or for someone else.
+* [Create an account](create-account.md) - How a customer opens a new account.
 * [Delete an account](delete-account.md) - How a customer closes or deletes their account.
 * [Download an invoice](get-invoice.md) - How a customer downloads a copy of an invoice from their account.
 * [Edit account details](edit-account.md) - How a customer changes the personal or profile information on their account.

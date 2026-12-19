@@ -11,6 +11,9 @@ generated:
   by: "claude-code/claude-opus-5-5"
   at: "2026-12-18T19:19:57+05:30"
 stale_after: "2027-03-18T19:19:57+05:30"
+verified:
+  - by: "human:Boss"
+    at: "2026-12-18T20:05:55+05:30"
 ---
 
 A customer finds an invoice in the billing part of their online account, by its number or its date.[^bitext-check-invoice]

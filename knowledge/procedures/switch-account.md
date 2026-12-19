@@ -11,6 +11,9 @@ generated:
   by: "claude-code/claude-opus-5-5"
   at: "2026-12-18T19:18:57+05:30"
 stale_after: "2027-03-18T19:18:57+05:30"
+verified:
+  - by: "human:Boss"
+    at: "2026-12-18T20:08:21+05:30"
 ---
 
 A customer switches to another account type, such as an upgrade, from the settings of their existing

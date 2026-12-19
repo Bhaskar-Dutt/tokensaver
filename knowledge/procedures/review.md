@@ -11,6 +11,9 @@ generated:
   by: "claude-code/claude-opus-5-5"
   at: "2026-12-18T19:19:22+05:30"
 stale_after: "2027-03-18T19:19:22+05:30"
+verified:
+  - by: "human:Boss"
+    at: "2026-12-18T20:08:00+05:30"
 ---
 
 A customer reviews a product on its product page, or sends general feedback through the website's feedback

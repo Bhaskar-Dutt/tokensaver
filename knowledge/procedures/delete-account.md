@@ -11,6 +11,9 @@ generated:
   by: "claude-code/claude-opus-5-5"
   at: "2026-12-18T19:18:56+05:30"
 stale_after: "2027-03-18T19:18:56+05:30"
+verified:
+  - by: "human:Boss"
+    at: "2026-12-18T20:06:39+05:30"
 ---
 
 A customer closes an account through the account settings on the website or with the support team's help.[^bitext-delete-account]

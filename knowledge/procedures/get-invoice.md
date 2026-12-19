@@ -11,13 +11,16 @@ generated:
   by: "claude-code/claude-opus-5-5"
   at: "2026-12-18T19:19:57+05:30"
 stale_after: "2027-03-18T19:19:57+05:30"
+verified:
+  - by: "human:Boss"
+    at: "2026-12-19T09:32:20+05:30"
 ---
 
 A customer downloads an invoice from the billing part of their online account.[^bitext-get-invoice]
 
 # Steps
 
-1. Sign in to the account on the website with the username and password.[^bitext-get-invoice]
+1. Sign in to the account on the website.[^bitext-get-invoice]
 2. Open the "Billing" or "Invoices" section, which lists the invoices.[^bitext-get-invoice]
 3. Find invoice {{Invoice Number}}, by searching for its number where a search is offered.[^bitext-get-invoice]
 4. Choose the "Download" or "View" option next to it.[^bitext-get-invoice]

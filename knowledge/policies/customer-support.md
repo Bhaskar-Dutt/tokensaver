@@ -14,6 +14,9 @@ generated:
   by: "claude-code/claude-opus-5-5"
   at: "2026-12-18T19:17:55+05:30"
 stale_after: "2027-03-18T19:17:55+05:30"
+verified:
+  - by: "human:Boss"
+    at: "2026-12-18T20:01:46+05:30"
 ---
 
 This policy states how a customer reaches the support team: the channels it offers and the hours it is

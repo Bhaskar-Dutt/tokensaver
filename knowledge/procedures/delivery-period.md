@@ -11,6 +11,9 @@ generated:
   by: "claude-code/claude-opus-5-5"
   at: "2026-12-18T19:19:22+05:30"
 stale_after: "2027-03-18T19:19:22+05:30"
+verified:
+  - by: "human:Boss"
+    at: "2026-12-18T20:07:04+05:30"
 ---
 
 A customer gets the expected delivery date of a shipment from its tracking or order number.[^bitext-delivery-period]

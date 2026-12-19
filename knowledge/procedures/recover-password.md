@@ -11,6 +11,9 @@ generated:
   by: "claude-code/claude-opus-5-5"
   at: "2026-12-18T19:18:56+05:30"
 stale_after: "2027-03-18T19:18:56+05:30"
+verified:
+  - by: "human:Boss"
+    at: "2026-12-19T09:32:46+05:30"
 ---
 
 A customer who has lost the password, PIN or access key to their account resets it from the login page.[^bitext-recover-password]

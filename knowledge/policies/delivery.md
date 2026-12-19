@@ -11,6 +11,9 @@ generated:
   by: "claude-code/claude-opus-5-5"
   at: "2026-12-18T19:17:55+05:30"
 stale_after: "2027-03-18T19:17:55+05:30"
+verified:
+  - by: "human:Boss"
+    at: "2026-12-18T20:04:21+05:30"
 ---
 
 This policy lists the delivery methods a customer can choose and how long each takes. The times are

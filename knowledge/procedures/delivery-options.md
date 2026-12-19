@@ -11,6 +11,9 @@ generated:
   by: "claude-code/claude-opus-5-5"
   at: "2026-12-18T19:19:22+05:30"
 stale_after: "2027-03-18T19:19:22+05:30"
+verified:
+  - by: "human:Boss"
+    at: "2026-12-18T20:06:59+05:30"
 ---
 
 A customer sees which delivery methods are available for an item on the website and picks one when ordering.[^bitext-delivery-options]

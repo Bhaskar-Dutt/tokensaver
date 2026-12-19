@@ -11,6 +11,9 @@ generated:
   by: "claude-code/claude-opus-5-5"
   at: "2026-12-18T19:19:58+05:30"
 stale_after: "2027-03-18T19:19:58+05:30"
+verified:
+  - by: "human:Boss"
+    at: "2026-12-18T20:07:26+05:30"
 ---
 
 A customer subscribes to the newsletter on the website and leaves it through the link in any newsletter;

@@ -11,6 +11,9 @@ generated:
   by: "claude-code/claude-opus-5-5"
   at: "2026-12-18T19:18:23+05:30"
 stale_after: "2027-03-18T19:18:23+05:30"
+verified:
+  - by: "human:Boss"
+    at: "2026-12-18T20:05:24+05:30"
 ---
 
 A customer changes an order by telling the support team exactly what should change; the team then makes the
