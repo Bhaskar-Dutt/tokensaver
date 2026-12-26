@@ -532,7 +532,7 @@ the gate, about two in five static Bitext-like queries would bypass it at this p
 **Next.** The planned change `improve-live-data-classifier` fine-tunes bge-small or MiniLM with a classification head
 in Colab. Its targets are the table above: the same recall gates, Bitext validation precision of 80% or more, and an
 Arena live share below 25%. It chooses its setting by the same rule. It is a prerequisite of the semantic cache
-(`add-semantic-cache`), which must not be applied until it passes. Details: `openspec/changes/add-live-data-bypass/design.md`,
+(`add-semantic-cache`), which must not be applied until it passes. Details: `openspec/changes/archive/2026-12-26-add-live-data-bypass/design.md`,
 "Known limitations".
 
 ## Design decision

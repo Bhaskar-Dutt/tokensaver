@@ -7,10 +7,11 @@ repeated prefixes, so the projected cost at Claude list prices reflects real cac
 ## Requirements
 
 ### Requirement: Stable prefix layout
-The gateway SHALL send every prompt as a stable prefix followed by the variable part. The stable prefix is the
-request's tool definitions, then its leading run of system and developer messages, then the gateway's context
-block when one is supplied. Anything the gateway adds that varies per request MUST come after the stable prefix.
-The gateway MUST NOT reorder the client's messages.
+The gateway SHALL send every prompt as a stable prefix, then the variable part. The stable prefix is the
+request's tool definitions, its leading system and developer messages, then the gateway's context block when
+supplied. Anything the gateway adds that varies per request MUST come after it: customer-specific data (one
+customer's orders, payments, refunds, invoices or account) MUST go just before the last user message. The gateway
+MUST NOT reorder the client's messages.
 
 #### Scenario: Context block is placed between the system prompt and the conversation
 - **GIVEN** a request whose messages are a system message `S` and a user message `U`, and a gateway context block `C`
@@ -23,6 +24,12 @@ The gateway MUST NOT reorder the client's messages.
 - **WHEN** the gateway builds the prompt for the provider
 - **THEN** the provider receives the messages in the same order
 - **AND** the stable prefix is only system `A`
+
+#### Scenario: Customer data does not change the prefix hash
+- **GIVEN** a request whose messages are system `S`, user `U1`, assistant `A1` and user `U2`, and a customer-data block `D` for customer `C-0001` from the mock account service
+- **WHEN** the gateway builds the prompt once with `D` and once without it
+- **THEN** both prompts have the same stable prefix and the same prefix hash
+- **AND** the prompt with `D` sends `S`, `U1`, `A1`, then `D` as a system message, then `U2`
 
 ### Requirement: Prefix hash
 Each request with a stable prefix SHALL be identified by a prefix hash: a SHA-256 hex digest of a canonical form
