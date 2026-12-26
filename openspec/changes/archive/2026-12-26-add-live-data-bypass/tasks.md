@@ -342,14 +342,15 @@
 - Verify, then archive with `openspec-archive-change add-live-data-bypass`.
 - Roadmap, `add-guardrails`: requests for someone else's data (another person's orders or account) are refused,
   not answered. This change only makes them live (the `someone_elses_data` category), so they are never cached.
-- Roadmap: propose `improve-live-data-classifier` before `add-semantic-cache`, which needs it (design.md, "Known
-  limitations"). It fine-tunes bge-small or MiniLM with a classification head in a Colab notebook (no local
+- Roadmap: propose `improve-live-data-classifier`. It is not a prerequisite of `add-semantic-cache` (v1 passes
+  every recall gate, so its low precision is a cost issue, not a safety issue), but it must land before
+  `add-eval-suite` and `make final-eval` (design.md, "Known limitations"). It is measured by the response-cache hit
+  rate and the projected cost at Claude list prices, before and after. It fine-tunes bge-small or MiniLM with a classification head in a Colab notebook (no local
   fine-tuning), keeps the training logic as a script in `scripts/`, and saves the model to `models/`. Its gates:
   the same as this change (99% live recall on Bitext validation, 97% on synthetic validation, 95% on the reviewed
   test hard cases), plus Bitext validation precision of 80% or more and an Arena validation live share below 25%.
   It uses the same operating-point selection (design decision 3, "Choosing the setting"): each candidate is
-  measured at its own threshold for 99% live recall
-  on Bitext validation, and among candidates that pass every recall gate, the one with the highest Bitext precision
+  measured at its own threshold for 99% live recall on Bitext validation, and among candidates that pass every recall gate, the one with the highest Bitext precision
   there is chosen, not the one with the best average precision.
 - Roadmap: propose `add-live-account-context` next. For live requests, it fetches the customer's records from the
   mock account service and adds them to the prompt after the cacheable prefix. Its open question: how the customer

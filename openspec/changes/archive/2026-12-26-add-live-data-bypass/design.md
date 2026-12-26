@@ -288,8 +288,9 @@ Streaming requests skip steps 3 and 5. The decision goes into the `UsageRecord` 
 gate makes forgetting impossible.
 
 The gate is only as good as the decision behind it. Today the cache inside it is `NullResponseCache`, so a live
-request the classifier misses costs nothing. `add-semantic-cache` would serve such a request from the cache, so
-`improve-live-data-classifier` is its prerequisite (see "Known limitations").
+request the classifier misses costs nothing. `add-semantic-cache` puts a real cache behind the gate. The v1
+classifier passes every recall gate, which bounds how many live requests it misses, so `add-semantic-cache` does not
+wait for `improve-live-data-classifier` (see "Known limitations").
 
 ### 7. Customer data after the prefix
 
@@ -926,12 +927,15 @@ together, and a linear boundary can only separate them by topic. To catch short 
 
 **What it means now.** Nothing is cached yet (`NullResponseCache`), so neither a miss nor a false live call has an
 effect today. Once a response cache sits behind the gate, a missed live request becomes a leak risk and a false live
-call a lost cache hit; at run H's precision, about two in five static Bitext-like queries would bypass the cache.
+call a lost cache hit. The recall gates bound the first: v1 passes all of them. What is left is precision, a cost
+issue, not a safety issue: at run H's precision, about two in five static Bitext-like queries would bypass the cache.
 
 **Next.** `improve-live-data-classifier` fine-tunes bge-small or MiniLM with a classification head in a Colab
 notebook, with the same gates as this change plus Bitext validation precision of 80% or more and an Arena
-validation live share below 25%, and chooses its setting the same way (decision 3, "Choosing the setting"). It is a
-prerequisite of `add-semantic-cache`: the semantic cache MUST NOT be proposed for apply until that change passes its gates.
+validation live share below 25%, and chooses its setting the same way (decision 3, "Choosing the setting"). It is
+not a prerequisite of `add-semantic-cache`, because v1 already passes every recall gate. It MUST land before
+`add-eval-suite` and `make final-eval`, so the final numbers use the better classifier. It is measured by the
+response-cache hit rate and the projected cost at Claude list prices, before and after it lands.
 
 ## Risks / Trade-offs
 

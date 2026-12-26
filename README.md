@@ -527,12 +527,15 @@ Only one setting passes the gates, and it has the lowest Bitext precision of the
 its topic far more than by whose data it is about, so a linear model learns topic more than ownership.
 
 **What it means now.** Nothing is cached yet, so none of this has an effect today. Once a response cache sits behind
-the gate, about two in five static Bitext-like queries would bypass it at this precision.
+the gate, about two in five static Bitext-like queries would bypass it at this precision. That is a cost issue, not
+a safety issue: the recall gates, which v1 passes, are what keep live requests out of the cache.
 
 **Next.** The planned change `improve-live-data-classifier` fine-tunes bge-small or MiniLM with a classification head
 in Colab. Its targets are the table above: the same recall gates, Bitext validation precision of 80% or more, and an
-Arena live share below 25%. It chooses its setting by the same rule. It is a prerequisite of the semantic cache
-(`add-semantic-cache`), which must not be applied until it passes. Details: `openspec/changes/archive/2026-12-26-add-live-data-bypass/design.md`,
+Arena live share below 25%. It chooses its setting by the same rule. It is not a prerequisite of the semantic cache
+(`add-semantic-cache`), because v1 already passes every recall gate. It must land before `add-eval-suite` and
+`make final-eval`, and it is measured by the response-cache hit rate and the projected cost at Claude list prices,
+before and after. Details: `openspec/changes/archive/2026-12-26-add-live-data-bypass/design.md`,
 "Known limitations".
 
 ## Design decision
