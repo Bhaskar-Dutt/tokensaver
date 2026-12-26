@@ -662,7 +662,7 @@ def test_the_can_i_exemption_is_narrowed(text: str, dropped: bool) -> None:
     assert synthetic.matches_personal_pattern(text) is dropped
 
 
-async def test_a_can_i_question_about_the_askers_own_order_is_dropped(
+async def test_a_can_i_question_about_the_asker_s_own_order_is_dropped(
     tmp_path: Path,
 ) -> None:
     own, general = (

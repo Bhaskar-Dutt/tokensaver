@@ -449,49 +449,85 @@ def test_the_threshold_is_chosen_on_bitext_validation(tmp_path: Path) -> None:
 
 
 def _grid_point(
-    c: float, weight: float, precision: float, synthetic_recall: float
+    c: float,
+    weight: float,
+    precision: float,
+    synthetic_recall: float,
+    bitext_recall: float = 0.99,
 ) -> GridCandidate:
     return GridCandidate(
         c=c,
         weight=weight,
         average_precision={"bitext": 0.9, "synthetic": 0.9, "mean": 0.9},
         threshold=0.1,
+        bitext_recall=bitext_recall,
         bitext_precision=precision,
         synthetic_recall=synthetic_recall,
         arena_live_share=None,
     )
 
 
-def test_the_setting_with_the_highest_bitext_precision_is_chosen() -> None:
-    # Near-equal mean average precision, as in runs E and F; precision at the operating point decides.
+def test_the_passing_setting_with_the_highest_bitext_precision_is_chosen() -> None:
+    # As at run G: the most precise setting misses the synthetic gate, so it cannot be chosen.
     candidates = [
-        _grid_point(10, 5, 0.793, 0.918),
-        _grid_point(10, 20, 0.609, 0.939),
-        _grid_point(1, 5, 0.770, 0.950),
+        _grid_point(10, 1, 0.910, 0.796),
+        _grid_point(0.1, 20, 0.534, 0.990),
+        _grid_point(1, 20, 0.620, 0.970),
+        _grid_point(10, 5, 0.900, 0.999, bitext_recall=0.985),
     ]
 
     chosen = select_setting(candidates)
 
-    assert (chosen.c, chosen.weight) == (10, 5)
+    assert (chosen.c, chosen.weight) == (1, 20)
+    assert chosen.passes_gates
 
 
 @pytest.mark.parametrize(
     ("candidates", "expected"),
     [
-        # Within 0.005 of the best precision: the higher synthetic recall wins.
-        ([(10, 5, 0.800, 0.90), (1, 20, 0.796, 0.95), (0.1, 1, 0.790, 0.99)], (1, 20)),
-        # Equal synthetic recall too: the lower synthetic weight, then the lower C.
-        ([(10, 20, 0.800, 0.95), (10, 5, 0.797, 0.95)], (10, 5)),
-        ([(10, 5, 0.800, 0.95), (1, 5, 0.799, 0.95)], (1, 5)),
+        # Within 0.005 of the best passing precision: the lower synthetic weight wins, whatever its synthetic recall.
+        ([(10, 20, 0.800, 0.99), (1, 5, 0.797, 0.97)], (1, 5)),
+        # Equal weight too: the lower C.
+        ([(10, 5, 0.800, 0.98), (1, 5, 0.799, 0.98)], (1, 5)),
+        # Outside 0.005: precision decides.
+        ([(10, 20, 0.800, 0.98), (1, 5, 0.790, 0.98)], (10, 20)),
     ],
 )
-def test_a_precision_tie_is_broken_by_synthetic_recall_then_synthetic_weight(
+def test_a_precision_tie_among_passing_settings_is_broken_by_lower_synthetic_weight(
     candidates: list[tuple[float, float, float, float]],
     expected: tuple[float, float],
 ) -> None:
     chosen = select_setting([_grid_point(*c) for c in candidates])
 
     assert (chosen.c, chosen.weight) == expected
+
+
+def test_if_no_setting_passes_the_highest_synthetic_recall_is_chosen(
+    tmp_path: Path,
+) -> None:
+    candidates = [
+        _grid_point(10, 1, 0.91, 0.80),
+        _grid_point(1, 5, 0.70, 0.94),
+        _grid_point(0.1, 20, 0.50, 0.94),
+    ]
+    chosen = select_setting(candidates)
+    assert (chosen.c, chosen.weight) == (1, 5)
+    assert not chosen.passes_gates
+
+    root = tmp_path / "data"
+    (root / "processed").mkdir(parents=True)
+    paths = make_training_dir(root, hard_synthetic_live=True)
+    metrics = train(
+        paths.root,
+        _intents_file(tmp_path, LIVE_INTENTS, STATIC_INTENTS),
+        MODEL,
+        categories_file(paths),
+    ).model.metrics
+    grid = metrics["grid"]
+    assert not any(row["passes_gates"] for row in grid.values())
+    assert metrics["chosen_passes_gates"] is False
+    best = max(row["synthetic_recall"] for row in grid.values())
+    assert grid[metrics["chosen"]]["synthetic_recall"] == best
 
 
 def test_every_grid_setting_is_reported_at_its_operating_point(
@@ -513,16 +549,22 @@ def test_every_grid_setting_is_reported_at_its_operating_point(
         assert set(row) == {
             "average_precision",
             "threshold",
+            "bitext_recall",
             "bitext_precision",
             "synthetic_recall",
             "arena_live_share",
+            "passes_gates",
         }
     chosen = grid[metrics["chosen"]]
     assert chosen["threshold"] == pytest.approx(result.model.threshold, abs=1e-6)
     assert chosen["bitext_precision"] == metrics["validation"]["bitext"]["precision"]
     assert chosen["arena_live_share"] == result.arena_live_share
-    best = max(row["bitext_precision"] for row in grid.values())
-    assert chosen["bitext_precision"] >= best - 0.005
+    passing = [row for row in grid.values() if row["passes_gates"]]
+    assert chosen["passes_gates"] and metrics["chosen_passes_gates"]
+    assert (
+        chosen["bitext_precision"]
+        >= max(r["bitext_precision"] for r in passing) - 0.005
+    )
 
 
 def test_a_synthetic_row_the_reviewer_relabelled_is_accepted(

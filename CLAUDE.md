@@ -65,6 +65,10 @@ guardrails, reliability, evals, observability.
 - State each rule once, in its policy. Procedures hold steps and link to the policy instead of repeating it.
 - NEVER run `tokensaver okf verify` or `tokensaver okf unverify`, and never write `knowledge/verified.lock`.
   Only the human reviewer does, in their own terminal.
+- Live-data test hard cases, likewise reviewer only, in their own terminal:
+  - NEVER run `scripts/eval_live_data.py review`, and never write `evals/datasets/live_data_hard_cases_test.review.json`.
+  - NEVER open or edit `evals/datasets/live_data_hard_cases_test.jsonl`; read it only through `make eval-live-data`.
+    Change nothing (rules, data, threshold, hard cases) in response to its results.
 
 ## RAG rules
 - Retrieve only concepts that are verified, not deprecated, and not past stale_after.
@@ -85,7 +89,9 @@ guardrails, reliability, evals, observability.
 ## Evals and data hygiene
 - Splits are grouped by near-duplicate clusters (cosine >= 0.98, chosen from same-intent band samples; see
   `data/README.md`) and stratified by intent. The leakage check uses the same threshold.
-- Tune only on validation data. Test splits are read only by `make final-eval`.
+- Tune only on validation data. Test splits are read only by `make final-eval`. One exception: the live-data
+  synthetic generation (`make data-live-synthetic`) looks up the cached vectors of `queries_test` and `replay_test`
+  to drop near-duplicates of them, and records counts only.
 - The final replay set (`data/processed/replay_test.parquet`) holds out 3,000 queries (2,000 Bitext, 1,000 Arena);
   `make final-eval` replays its 1,000-query `in_final_replay` subset. It is never used by PR or nightly evals.
 - `data/splits/manifest.parquet` is the record of the splits. Never delete or regenerate it without the reviewer's
@@ -101,13 +107,17 @@ guardrails, reliability, evals, observability.
   Ollama's `usage` field. Projected cost always uses the exact counts.
 - Live data: any query that needs one specific customer's order, payment, refund, invoice or account state (for
   example tracking or cancelling an order, a refund status, a payment problem). General policy and how-to
-  questions are static. Confirm the exact intent list against Bitext's intent names in `add-live-data-bypass`.
-  A mock account service with seeded fake orders answers live queries; it is built in that change.
+  questions are static. The intent labels are in `config/live_data_intents.yaml` (9 live, 18 static); the rules
+  (identifier, non-English) run before the classifier (`tokensaver.classifier`). When the decision cannot be made,
+  the request is live. A mock account service with seeded fake data (`tokensaver.accounts`) answers live queries.
+- Live requests never read or write a response cache: every response cache sits behind `CacheGate`.
+  Customer-specific data always goes after the cacheable prefix, just before the last user message.
 - GitHub: create the remote repo only at `add-load-tests-ci` (`brew install gh`, `gh auth login`, `gh repo create`).
 
 ## Commands
 make up | make up-obs | make down | make db-migrate | make run | make test | make test-ollama | make lint | make okf-validate
 make bench-prompt-cache (needs `make run` and the `bench` tenant's key in TOKENSAVER_API_KEY)
+make data-live-vocabulary | make data-live-synthetic (needs Ollama) | make train-live-data | make eval-live-data
 make data-bitext (download the Bitext dataset at its pinned revision into data/raw/bitext/)
 make data (pinned downloads of all datasets, then prepare, embed and split; SEED ?= 42; peak memory under 2 GiB per step)
 uv run tokensaver okf verify <concept> --by <name> | uv run tokensaver okf unverify <concept> (reviewer only, interactive)

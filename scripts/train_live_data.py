@@ -70,20 +70,25 @@ def main(argv: list[str] | None = None) -> int:
             f"part threshold {v['part_threshold']:.6f})"
         )
     print(
-        "grid (each setting at its own 99%-recall threshold on Bitext validation; chosen by Bitext precision, ties "
-        "within 0.005 by synthetic recall, then lower weight):"
+        "grid (each setting at its own 99%-recall threshold on Bitext validation; among settings passing every "
+        "recall gate, the highest Bitext precision, ties within 0.005 by lower weight):"
     )
     print(
-        "  setting            mean AP  threshold  Bitext prec  synth recall  Arena live"
+        "  setting            mean AP  threshold  Bitext prec  synth recall  Arena live  gates"
     )
     for name, g in metrics["grid"].items():
         arena = (
             "n/a" if g["arena_live_share"] is None else f"{g['arena_live_share']:.2%}"
         )
         mark = "*" if name == metrics["chosen"] else " "
+        gates = "pass" if g["passes_gates"] else "fail"
         print(
             f"{mark} {name:<17} {g['average_precision']['mean']:.4f}   {g['threshold']:.4f}     "
-            f"{g['bitext_precision']:.4f}       {g['synthetic_recall']:.4f}        {arena}"
+            f"{g['bitext_precision']:.4f}       {g['synthetic_recall']:.4f}        {arena:<10}  {gates}"
+        )
+    if not metrics["chosen_passes_gates"]:
+        print(
+            "warning: no setting passes every recall gate on validation; chose the highest synthetic recall"
         )
     misses = metrics["synthetic_validation_misses"]
     print(

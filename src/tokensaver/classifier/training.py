@@ -20,6 +20,8 @@ import pyarrow.parquet as pq
 from tokensaver.classifier import synthetic
 from tokensaver.classifier.intents import load_intent_labels
 from tokensaver.classifier.model import (
+    MIN_RECALL,
+    SYNTHETIC_MIN_RECALL,
     LiveDataModel,
     ThresholdChoice,
     choose_threshold,
@@ -35,7 +37,7 @@ SPLIT_FILES = {"train": "queries_train", "validation": "queries_validation"}
 COLUMNS = ["query_id", "text", "intent", "source"]
 C_GRID = (0.1, 1.0, 10.0)
 SYNTHETIC_WEIGHTS = (1.0, 5.0, 20.0)
-# Design decision 3: settings whose Bitext validation precision is within this of the best count as tied.
+# Design decision 3: passing settings whose Bitext validation precision is within this of the best count as tied.
 PRECISION_TIE = 0.005
 SYNTHETIC_COLUMNS = ["query_id", "text", "label", "category", "split"]
 PARTS = ("bitext", "synthetic")
@@ -191,6 +193,7 @@ class GridCandidate:
     weight: float
     average_precision: dict[str, float]
     threshold: float
+    bitext_recall: float
     bitext_precision: float
     synthetic_recall: float
     arena_live_share: float | None
@@ -199,31 +202,45 @@ class GridCandidate:
     def name(self) -> str:
         return f"C={self.c:g} weight={self.weight:g}"
 
+    @property
+    def passes_gates(self) -> bool:
+        """Every recall gate of the eval, on validation: 99% on Bitext, 97% on synthetic."""
+        return (
+            self.bitext_recall >= MIN_RECALL
+            and self.synthetic_recall >= SYNTHETIC_MIN_RECALL
+        )
+
     def row(self) -> dict[str, object]:
         return {
             "average_precision": {
                 k: _round(v) for k, v in self.average_precision.items()
             },
             "threshold": _round(self.threshold),
+            "bitext_recall": _round(self.bitext_recall),
             "bitext_precision": _round(self.bitext_precision),
             "synthetic_recall": _round(self.synthetic_recall),
             "arena_live_share": None
             if self.arena_live_share is None
             else _round(self.arena_live_share),
+            "passes_gates": self.passes_gates,
         }
 
 
 def select_setting(
     candidates: Sequence[GridCandidate], tie: float = PRECISION_TIE
 ) -> GridCandidate:
-    """Design decision 3: the highest Bitext validation precision at the 99%-recall threshold. Settings within `tie`
-    of the best are tied; among them, the highest synthetic validation recall wins, then the lower synthetic weight,
-    then the lower C."""
+    """Design decision 3: among the settings that pass every recall gate on validation, the highest Bitext validation
+    precision at the 99%-recall threshold; settings within `tie` of it are tied, won by the lower synthetic weight,
+    then the lower C. If none passes, the highest synthetic validation recall, then the lower weight and C; the
+    model file records that the gates failed."""
     if not candidates:
         raise ValueError("empty grid")
-    best = max(c.bitext_precision for c in candidates)
-    tied = [c for c in candidates if c.bitext_precision >= best - tie]
-    return min(tied, key=lambda c: (-c.synthetic_recall, c.weight, c.c))
+    passing = [c for c in candidates if c.passes_gates]
+    if not passing:
+        return min(candidates, key=lambda c: (-c.synthetic_recall, c.weight, c.c))
+    best = max(c.bitext_precision for c in passing)
+    tied = [c for c in passing if c.bitext_precision >= best - tie]
+    return min(tied, key=lambda c: (c.weight, c.c))
 
 
 def _metrics(
@@ -332,16 +349,18 @@ def train(
                 live_scores["bitext"][~y[("bitext", "validation")]],
             ).threshold
             synthetic_live = live_scores["synthetic"][y[("synthetic", "validation")]]
+            bitext_at = metrics_at(
+                at,
+                live_scores["bitext"][y[("bitext", "validation")]],
+                live_scores["bitext"][~y[("bitext", "validation")]],
+            )
             grid_point = GridCandidate(
                 c=float(c),
                 weight=float(weight),
                 average_precision=aps,
                 threshold=at,
-                bitext_precision=metrics_at(
-                    at,
-                    live_scores["bitext"][y[("bitext", "validation")]],
-                    live_scores["bitext"][~y[("bitext", "validation")]],
-                ).precision,
+                bitext_recall=bitext_at.recall,
+                bitext_precision=bitext_at.precision,
                 synthetic_recall=float((synthetic_live >= at).mean()),
                 arena_live_share=None
                 if x_arena is None
@@ -400,6 +419,8 @@ def train(
             # Every grid setting at its own operating point; `chosen` is decision 3's pick.
             "grid": {cand.name: cand.row() for cand in candidates},
             "chosen": chosen.name,
+            # False when no setting passes every recall gate on validation (decision 3's fallback).
+            "chosen_passes_gates": chosen.passes_gates,
             "arena_validation_live_share": arena_share,
         },
         trained_on={

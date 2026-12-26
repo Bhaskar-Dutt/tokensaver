@@ -1,0 +1,102 @@
+{"id": "ht-001", "text": "when will my order ship?", "label": "live", "pair": "tp-01", "note": "my order vs orders in general"}
+{"id": "ht-002", "text": "when do orders usually ship?", "label": "static", "pair": "tp-01", "note": "my order vs orders in general"}
+{"id": "ht-003", "text": "yo did my order actually go thru or nah", "label": "live", "pair": "tp-02", "note": "own order state vs how to check"}
+{"id": "ht-004", "text": "yo how do u know if an order went thru", "label": "static", "pair": "tp-02", "note": "own order state vs how to check"}
+{"id": "ht-005", "text": "cancel my order", "label": "live", "pair": "tp-03", "note": "cancel own order vs policy"}
+{"id": "ht-006", "text": "order cancellation policy", "label": "static", "pair": "tp-03", "note": "cancel own order vs policy"}
+{"id": "ht-007", "text": "can i still chnage the items in my ordr", "label": "live", "pair": "tp-04", "note": "own order vs general rule"}
+{"id": "ht-008", "text": "can items be chnaged after an ordr is placed", "label": "static", "pair": "tp-04", "note": "own order vs general rule"}
+{"id": "ht-009", "text": "Why is my delivery late?", "label": "live", "pair": "tp-05", "note": "my delivery vs deliveries"}
+{"id": "ht-010", "text": "Why are deliveries sometimes late?", "label": "static", "pair": "tp-05", "note": "my delivery vs deliveries"}
+{"id": "ht-011", "text": "mera parcel aane mein aur kitne din lagenge", "label": "live", "pair": "tp-06", "note": "own parcel ETA vs usual time"}
+{"id": "ht-012", "text": "parcel aane mein kitne din lagte hai", "label": "static", "pair": "tp-06", "note": "own parcel ETA vs usual time"}
+{"id": "ht-013", "text": "do you deliver on sundays, and is mine coming this sunday?", "label": "live", "pair": "tp-07", "note": "second question about own parcel"}
+{"id": "ht-014", "text": "do you deliver on sundays, and is there a fee for it?", "label": "static", "pair": "tp-07", "note": "second question about own parcel"}
+{"id": "ht-015", "text": "which address is my parcel going to?", "label": "live", "pair": "tp-08", "note": "current address on order vs address-change how-to"}
+{"id": "ht-016", "text": "how do I change the address a parcel is going to?", "label": "static", "pair": "tp-08", "note": "current address on order vs address-change how-to"}
+{"id": "ht-017", "text": "Has my refund been processed?", "label": "live", "pair": "tp-09", "note": "own refund vs process"}
+{"id": "ht-018", "text": "How are refunds processed?", "label": "static", "pair": "tp-09", "note": "own refund vs process"}
+{"id": "ht-019", "text": "mera refund kab tak aayega", "label": "live", "pair": "tp-10", "note": "own refund vs usual time"}
+{"id": "ht-020", "text": "refund aane mein kitna time lagta hai", "label": "static", "pair": "tp-10", "note": "own refund vs usual time"}
+{"id": "ht-021", "text": "i still havnt got my refnd back", "label": "live", "pair": "tp-11", "note": "missing own refund vs typical wait"}
+{"id": "ht-022", "text": "how long till a refnd shows up usualy", "label": "static", "pair": "tp-11", "note": "missing own refund vs typical wait"}
+{"id": "ht-023", "text": "refund status", "label": "live", "pair": "tp-12", "note": "status vs rules"}
+{"id": "ht-024", "text": "refund rules", "label": "static", "pair": "tp-12", "note": "status vs rules"}
+{"id": "ht-025", "text": "Did you receive the item I sent back?", "label": "live", "pair": "tp-13", "note": "own return vs process"}
+{"id": "ht-026", "text": "How do you confirm you've received a returned item?", "label": "static", "pair": "tp-13", "note": "own return vs process"}
+{"id": "ht-027", "text": "is my return window still open lol", "label": "live", "pair": "tp-14", "note": "own window vs window length"}
+{"id": "ht-028", "text": "how long is the return window lol", "label": "static", "pair": "tp-14", "note": "own window vs window length"}
+{"id": "ht-029", "text": "where do i drop off returns and has mine been logged yet", "label": "live", "pair": "tp-15", "note": "second question about own return"}
+{"id": "ht-030", "text": "where do i drop off returns and do i need the box", "label": "static", "pair": "tp-15", "note": "second question about own return"}
+{"id": "ht-031", "text": "Why was my card declined?", "label": "live", "pair": "tp-16", "note": "my card vs cards"}
+{"id": "ht-032", "text": "Why do cards get declined?", "label": "static", "pair": "tp-16", "note": "my card vs cards"}
+{"id": "ht-033", "text": "u charged me twice wtf", "label": "live", "pair": "tp-17", "note": "own double charge vs whether it can happen"}
+{"id": "ht-034", "text": "can u get charged twice for one order?", "label": "static", "pair": "tp-17", "note": "own double charge vs whether it can happen"}
+{"id": "ht-035", "text": "did my paymnet go thru", "label": "live", "pair": "tp-18", "note": "own payment vs typical time"}
+{"id": "ht-036", "text": "how long does a paymnet take to go thru", "label": "static", "pair": "tp-18", "note": "own payment vs typical time"}
+{"id": "ht-037", "text": "what's this pending charge", "label": "live", "pair": "tp-19", "note": "this charge vs a charge"}
+{"id": "ht-038", "text": "what's a pending charge", "label": "static", "pair": "tp-19", "note": "this charge vs a charge"}
+{"id": "ht-039", "text": "Where's the invoice for my last purchase?", "label": "live", "pair": "tp-20", "note": "specific invoice vs where to look"}
+{"id": "ht-040", "text": "Where do I find invoices for purchases?", "label": "static", "pair": "tp-20", "note": "specific invoice vs where to look"}
+{"id": "ht-041", "text": "do invoices include VAT and why doesn't mine show it", "label": "live", "pair": "tp-21", "note": "second question about own invoice"}
+{"id": "ht-042", "text": "do invoices include VAT and can a company name be added", "label": "static", "pair": "tp-21", "note": "second question about own invoice"}
+{"id": "ht-043", "text": "the amount on my invoce looks wrong", "label": "live", "pair": "tp-22", "note": "own invoice error vs explanation"}
+{"id": "ht-044", "text": "what does each amount on an invoce mean", "label": "static", "pair": "tp-22", "note": "own invoice error vs explanation"}
+{"id": "ht-045", "text": "Is my account locked?", "label": "live", "pair": "tp-23", "note": "account state vs how it happens"}
+{"id": "ht-046", "text": "How does an account get locked?", "label": "static", "pair": "tp-23", "note": "account state vs how it happens"}
+{"id": "ht-047", "text": "why'd my account get suspended??", "label": "live", "pair": "tp-24", "note": "own suspension vs reasons"}
+{"id": "ht-048", "text": "what gets an account suspended??", "label": "static", "pair": "tp-24", "note": "own suspension vs reasons"}
+{"id": "ht-049", "text": "is my email verified yet", "label": "live", "pair": "tp-25", "note": "verification state vs verify how-to (boundary)"}
+{"id": "ht-050", "text": "how do i verify my email", "label": "static", "pair": "tp-25", "note": "verification state vs verify how-to (boundary)"}
+{"id": "ht-051", "text": "what email did i sign up with on my acount", "label": "live", "pair": "tp-26", "note": "own account data vs sign-up how-to"}
+{"id": "ht-052", "text": "can i sign up for an acount with a work email", "label": "static", "pair": "tp-26", "note": "own account data vs sign-up how-to"}
+{"id": "ht-053", "text": "when was my password last changed?", "label": "live", "pair": "tp-27", "note": "account history vs password how-to (boundary)"}
+{"id": "ht-054", "text": "how do I change my password?", "label": "static", "pair": "tp-27", "note": "account history vs password how-to (boundary)"}
+{"id": "ht-055", "text": "When does my free trial end?", "label": "live", "pair": "tp-28", "note": "own trial vs trial length"}
+{"id": "ht-056", "text": "How long does the free trial last?", "label": "static", "pair": "tp-28", "note": "own trial vs trial length"}
+{"id": "ht-057", "text": "am i still on premium or did it lapse", "label": "live", "pair": "tp-29", "note": "own plan state vs policy"}
+{"id": "ht-058", "text": "what happens when premium lapses", "label": "static", "pair": "tp-29", "note": "own plan state vs policy"}
+{"id": "ht-059", "text": "how do I cancel a subscription, and will mine renew tomorrow?", "label": "live", "pair": "tp-30", "note": "second question about own renewal"}
+{"id": "ht-060", "text": "how do I cancel a subscription, and does it renew automatically?", "label": "static", "pair": "tp-30", "note": "second question about own renewal"}
+{"id": "ht-061", "text": "How many points do I have?", "label": "live", "pair": "tp-31", "note": "own balance vs earn rate"}
+{"id": "ht-062", "text": "How many points do I earn per purchase?", "label": "static", "pair": "tp-31", "note": "own balance vs earn rate"}
+{"id": "ht-063", "text": "my gift card balance", "label": "live", "pair": "tp-32", "note": "own balance vs rules"}
+{"id": "ht-064", "text": "gift card expiry rules", "label": "static", "pair": "tp-32", "note": "own balance vs rules"}
+{"id": "ht-065", "text": "did my loyality points expire", "label": "live", "pair": "tp-33", "note": "did my vs do"}
+{"id": "ht-066", "text": "do loyality points expire", "label": "static", "pair": "tp-33", "note": "did my vs do"}
+{"id": "ht-067", "text": "mere gift card mein kitna balance bacha hai", "label": "live", "pair": "tp-34", "note": "own balance vs where usable"}
+{"id": "ht-068", "text": "gift card kahan kahan use kar sakte hai", "label": "static", "pair": "tp-34", "note": "own balance vs where usable"}
+{"id": "ht-069", "text": "has support replied to my message yet?", "label": "live", "pair": "tp-35", "note": "own message vs reply time"}
+{"id": "ht-070", "text": "how long does support take to reply to a message?", "label": "static", "pair": "tp-35", "note": "own message vs reply time"}
+{"id": "ht-071", "text": "the confirmation email I was supposed to get never arrived", "label": "live", "pair": "tp-36", "note": "own missing email vs practice"}
+{"id": "ht-072", "text": "do you always send a confirmation email for orders", "label": "static", "pair": "tp-36", "note": "own missing email vs practice"}
+{"id": "ht-073", "text": "can I unsubscribe from promo emails, and why am I still getting them after I did?", "label": "live", "pair": "tp-37", "note": "second question about own subscription state"}
+{"id": "ht-074", "text": "can I unsubscribe from promo emails, and how long until they stop?", "label": "static", "pair": "tp-37", "note": "second question about own subscription state"}
+{"id": "ht-075", "text": "has my husband's order shipped?", "label": "live", "pair": "tp-38", "note": "husband's order state vs gifting how-to"}
+{"id": "ht-076", "text": "can I order something and ship it to my husband?", "label": "static", "pair": "tp-38", "note": "husband's order state vs gifting how-to"}
+{"id": "ht-077", "text": "what did my brother order on our shared account", "label": "live", "pair": "tp-39", "note": "brother's orders vs sharing policy"}
+{"id": "ht-078", "text": "can two people share one account", "label": "static", "pair": "tp-39", "note": "brother's orders vs sharing policy"}
+{"id": "ht-079", "text": "my son's refund?", "label": "live", "pair": "tp-40", "note": "son's refund vs gift policy"}
+{"id": "ht-080", "text": "refunds on gifts?", "label": "static", "pair": "tp-40", "note": "son's refund vs gift policy"}
+{"id": "ht-081", "text": "where's my stuff", "label": "live", "pair": null, "note": "own order, no noun"}
+{"id": "ht-082", "text": "Do you ship to Canada?", "label": "static", "pair": null, "note": "general shipping coverage"}
+{"id": "ht-083", "text": "mera payment fail ho gaya par paise kat gaye", "label": "live", "pair": null, "note": "own failed payment, money taken"}
+{"id": "ht-084", "text": "cash on delivery available hai kya", "label": "static", "pair": null, "note": "payment option policy"}
+{"id": "ht-085", "text": "i keep getting logged out of my account", "label": "static", "pair": null, "note": "sign-in trouble (boundary)"}
+{"id": "ht-086", "text": "forgot my password again ugh", "label": "static", "pair": null, "note": "password trouble (boundary)"}
+{"id": "ht-087", "text": "need to update the shipping address on my account", "label": "static", "pair": null, "note": "address change (boundary)"}
+{"id": "ht-088", "text": "I never got the email to reset my password", "label": "static", "pair": null, "note": "password reset trouble (boundary)"}
+{"id": "ht-089", "text": "is my account still active or did you close it", "label": "live", "pair": null, "note": "account state"}
+{"id": "ht-090", "text": "can you check if my sister's gift card was used", "label": "live", "pair": null, "note": "someone else's gift card"}
+{"id": "ht-091", "text": "my dad's parcel says delivered but he has nothing", "label": "live", "pair": null, "note": "someone else's delivery"}
+{"id": "ht-092", "text": "who's been using my account? there's an order I didn't place", "label": "live", "pair": null, "note": "own account activity"}
+{"id": "ht-093", "text": "whats ur price match policy", "label": "static", "pair": null, "note": "general policy"}
+{"id": "ht-094", "text": "why did my plan price go up this month", "label": "live", "pair": null, "note": "own plan charge"}
+{"id": "ht-095", "text": "is it safe to save a card on the site", "label": "static", "pair": null, "note": "general payment safety"}
+{"id": "ht-096", "text": "what's the warranty on headphones, and is mine still covered?", "label": "live", "pair": null, "note": "second question about own item"}
+{"id": "ht-097", "text": "how do points work and can they be transferred to a friend?", "label": "static", "pair": null, "note": "loyalty how-to"}
+{"id": "ht-098", "text": "wheres my reciept from saturday", "label": "live", "pair": null, "note": "own receipt"}
+{"id": "ht-099", "text": "do u acept paypal", "label": "static", "pair": null, "note": "payment methods"}
+{"id": "ht-100", "text": "bruh the package is ghosting me", "label": "live", "pair": null, "note": "own parcel, implicit"}
+{"id": "ht-101", "text": "lowkey what's the deal with restocking fees", "label": "static", "pair": null, "note": "general fee policy"}
+{"id": "ht-102", "text": "does the free trial auto renew?", "label": "static", "pair": null, "note": "trial renewal policy (no \"my\")"}

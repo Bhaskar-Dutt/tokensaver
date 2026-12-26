@@ -153,44 +153,51 @@ synthetic queries were general questions in a live category (decision 15). A 97%
 in 120 and lists them, so a mislabel can no longer move the threshold on its own, while a broad loss of synthetic
 recall still fails the eval.
 
-**Choosing the setting** (revised in task 8.2, run G). Each grid setting (C, synthetic weight) is measured at its
-own operating point: its threshold for 99% live recall on Bitext validation. The setting with the highest Bitext
-validation precision there wins. Settings within 0.005 of that precision count as tied; among them the highest
-synthetic validation recall wins, then the lower synthetic weight, then the lower C (so the choice is always
-deterministic). The model file and `make train-live-data` list every setting.
+**Choosing the setting** (final, task 8.2 run H). Each grid setting (C, synthetic weight) is measured at its own
+operating point: its threshold for 99% live recall on Bitext validation. Among the settings that pass every recall
+gate of the eval there (99% on Bitext validation, 97% on synthetic validation), the one with the highest Bitext
+validation precision wins; settings within 0.005 of that precision count as tied, and the lower synthetic weight,
+then the lower C, wins (so the choice is always deterministic). If no setting passes, the one with the highest
+synthetic validation recall is chosen (ties again by the lower weight, then C), the model file records
+`chosen_passes_gates: false`, and the eval fails. The model file and `make train-live-data` list every setting with
+whether it passes. This is the last rule change for this model; the next model (`improve-live-data-classifier`)
+keeps it.
 
-Why not mean average precision, as before: average precision scores the whole ranking, every threshold at once,
-but the gateway runs at one threshold, so what matters is precision at that point. Runs E and F show the gap. At C
-10, weight 5 and weight 20 had near-equal mean average precision (0.9379 against 0.9368 in run E, 0.9352 against
-0.9371 in run F), yet at their own 99%-recall thresholds their Bitext precision was 0.79 against 0.61, and one
-relabel between the runs swapped them.
+Three rules were tried, in order:
 
-The settings at run G, the first training under this rule (each at its own threshold; * chosen):
+| Rule | Runs | Chose | Why it was replaced |
+|---|---|---|---|
+| Best mean average precision of the two validation parts | A to F | C 10 with weight 5 or 20 | Average precision scores the whole ranking, every threshold at once, but the gateway runs at one threshold. Runs E and F show the gap: at C 10, weight 5 and weight 20 had near-equal mean average precision (0.9379 against 0.9368 in run E, 0.9352 against 0.9371 in run F), yet at their own 99%-recall thresholds their Bitext precision was 0.79 against 0.61, and one relabel between the runs swapped them. |
+| Highest Bitext precision at the operating point; ties within 0.005 by synthetic recall, then the lower weight | G | C 10, weight 1 | It ranked precision first and looked at synthetic recall only in a tie, so it picked the setting that uses the synthetic data least: synthetic recall 79.6%, the gate failed by more, and it missed plain personal questions ("What products did I buy", "Is my email address verified"). Recall is the safety requirement, precision the cost; the rule had them the wrong way round. |
+| Highest Bitext precision among settings that pass every recall gate; ties by the lower weight; if none passes, the highest synthetic recall (final) | H | C 0.1, weight 20 | Kept. The recall gates are requirements, so they filter; precision is a cost, so it is optimised only among settings that meet them. |
 
-| Setting | Mean AP | Threshold | Bitext precision | Synthetic recall | Arena live share |
-|---|---|---|---|---|---|
-| C 0.1, weight 1 | 0.7955 | 0.3400 | 0.7949 | 0.6224 | 15.15% |
-| C 0.1, weight 5 | 0.8799 | 0.2975 | 0.6838 | 0.9286 | 29.55% |
-| C 0.1, weight 20 | 0.9136 | 0.2111 | 0.5344 | 0.9898 | 47.83% |
-| C 1, weight 1 | 0.8478 | 0.3257 | 0.8658 | 0.7245 | 20.67% |
-| C 1, weight 5 | 0.9188 | 0.3207 | 0.8028 | 0.8980 | 30.30% |
-| C 1, weight 20 | 0.9320 | 0.1555 | 0.6173 | 0.9490 | 48.88% |
-| **C 10, weight 1** * | 0.9020 | 0.3779 | **0.9100** | 0.7959 | 27.76% |
-| C 10, weight 5 | 0.9352 | 0.2132 | 0.7949 | 0.9082 | 41.69% |
-| C 10, weight 20 | 0.9371 | 0.0505 | 0.6086 | 0.9388 | 58.43% |
+The settings at run H (each at its own threshold; * chosen):
 
-No setting ties with C 10, weight 1 (the next best precision is 0.8658). The table shows the trade the grid
-offers: the synthetic weight buys synthetic recall with Bitext precision and Arena share, and no setting reaches
-97% synthetic recall with Bitext precision above 0.54. The rule ranks Bitext precision first, so it picks the
-lowest synthetic weight.
+| Setting | Mean AP | Threshold | Bitext precision | Synthetic recall | Arena live share | Gates |
+|---|---|---|---|---|---|---|
+| C 0.1, weight 1 | 0.7955 | 0.3400 | 0.7949 | 0.6224 | 15.15% | fail |
+| C 0.1, weight 5 | 0.8799 | 0.2975 | 0.6838 | 0.9286 | 29.55% | fail |
+| **C 0.1, weight 20** * | 0.9136 | 0.2111 | 0.5344 | **0.9898** | 47.83% | **pass** |
+| C 1, weight 1 | 0.8478 | 0.3257 | 0.8658 | 0.7245 | 20.67% | fail |
+| C 1, weight 5 | 0.9188 | 0.3207 | 0.8028 | 0.8980 | 30.30% | fail |
+| C 1, weight 20 | 0.9320 | 0.1555 | 0.6173 | 0.9490 | 48.88% | fail |
+| C 10, weight 1 | 0.9020 | 0.3779 | 0.9100 | 0.7959 | 27.76% | fail |
+| C 10, weight 5 | 0.9352 | 0.2132 | 0.7949 | 0.9082 | 41.69% | fail |
+| C 10, weight 20 | 0.9371 | 0.0505 | 0.6086 | 0.9388 | 58.43% | fail |
+
+Every setting keeps 99% Bitext recall at its own threshold by construction, so the synthetic gate decides which
+pass: only C 0.1, weight 20 reaches 97%. The table also shows the trade the grid offers: the synthetic weight buys
+synthetic recall with Bitext precision and Arena share. The chosen setting pays for passing with the lowest Bitext
+precision on the grid ("Known limitations").
 
 ### 4. Model file: JSON, no pickle
 
 `models/live_data/classifier.json` (committed, about 10 KB) holds:
 - `format: 1`, `embedding_model`, `dim`, `weights` (384 floats), `bias`, `threshold`, `C`;
 - `metrics`: the recall, precision and counts at the threshold for each validation part, the chosen synthetic
-  weight, and for each grid point its average precision, its own threshold, Bitext precision, synthetic recall and
-  Arena live share there (`grid`), with the chosen point (`chosen`);
+  weight, and for each grid point its average precision, its own threshold, Bitext recall and precision, synthetic
+  recall, Arena live share and whether it passes the recall gates there (`grid`), with the chosen point (`chosen`)
+  and whether it passes (`chosen_passes_gates`);
 - `trained_on`: the SHA-256 of the manifest, the intent file, the synthetic file and the category list, and each
   source's train and validation row counts.
 
@@ -445,8 +452,9 @@ recording response cache, and the existing fake provider. None needs a model.
 | Classifier trained only on train/validation | `test_classifier_trained_only_on_train_validation` |
 | The threshold keeps 99% live recall on validation | `test_the_threshold_keeps_99_live_recall_on_validation` |
 | The threshold is chosen on Bitext validation | `test_the_threshold_is_chosen_on_bitext_validation` (replaces `test_the_stricter_validation_part_sets_the_threshold`) |
-| The setting with the highest Bitext precision is chosen | `test_the_setting_with_the_highest_bitext_precision_is_chosen` |
-| A precision tie is broken by synthetic recall, then synthetic weight | `test_a_precision_tie_is_broken_by_synthetic_recall_then_synthetic_weight` |
+| The passing setting with the highest Bitext precision is chosen | `test_the_passing_setting_with_the_highest_bitext_precision_is_chosen` (replaces `test_the_setting_with_the_highest_bitext_precision_is_chosen`) |
+| A precision tie among passing settings is broken by lower synthetic weight | `test_a_precision_tie_among_passing_settings_is_broken_by_lower_synthetic_weight` (replaces `test_a_precision_tie_is_broken_by_synthetic_recall_then_synthetic_weight`) |
+| If no setting passes, the highest synthetic recall is chosen | `test_if_no_setting_passes_the_highest_synthetic_recall_is_chosen` |
 | Every grid setting is reported at its operating point | `test_every_grid_setting_is_reported_at_its_operating_point` |
 | Synthetic queries take their category's label | `test_synthetic_queries_take_their_category_s_label` |
 | A synthetic query a rule or a dev hard case would catch is dropped | `test_a_synthetic_query_a_rule_or_a_dev_hard_case_would_catch_is_dropped` |
@@ -459,7 +467,7 @@ recording response cache, and the existing fake provider. None needs a model.
 | A static query that sounds personal is dropped | `test_a_static_query_that_sounds_personal_is_dropped` |
 | A how-to question with a personal pattern is kept | `test_a_how_to_question_with_a_personal_pattern_is_kept` |
 | A state question with a personal pattern is dropped | `test_a_state_question_with_a_personal_pattern_is_dropped` |
-| A can-I question about the asker's own order is dropped | `test_a_can_i_question_about_the_askers_own_order_is_dropped`, `test_the_can_i_exemption_is_narrowed` |
+| A can-I question about the asker's own order is dropped | `test_a_can_i_question_about_the_asker_s_own_order_is_dropped`, `test_the_can_i_exemption_is_narrowed` |
 | A label conflict keeps the live query | `test_a_label_conflict_keeps_the_live_query` |
 | Account-access troubleshooting is static | `test_account_access_troubleshooting_is_static`, `test_the_account_boundary`, `test_a_synthetic_row_the_account_boundary_relabelled_is_accepted` |
 | Changing a delivery address is static | `test_changing_a_delivery_address_is_static` |
@@ -800,17 +808,17 @@ removed are mostly general how-tos ("Can I track my order", "Can i delete my acc
 my invoice?"), and it now catches the static twin of "Can I cancel my order." before the label-conflict filter, so
 `label_conflict` is 0.
 
-| Measure | Run A (first) | Run B (how-to exemption) | Run C (Bitext threshold, data fixes) | Run D (more relabels) | Run E (account boundary) | Run F (syn-00245 live) | Run G (setting by Bitext precision) |
-|---|---|---|---|---|---|---|---|
-| Chosen C, synthetic weight | 1, 20 | 10, 5 | 10, 5 | 10, 5 | 10, 5 | 10, 20 | 10, 1 |
-| Threshold | 0.0945 (synthetic part) | 0.0977 (synthetic part) | 0.2063 (Bitext part) | 0.2499 (Bitext part) | 0.2052 (Bitext part) | 0.0505 (Bitext part) | 0.3779 (Bitext part) |
-| Bitext validation recall / precision | 99.6% / 54.9% | 99.4% / 67.9% | 99.0% / 78.8% | 99.0% / 81.2% | 99.0% / 79.3% | 99.0% / 60.9% | 99.0% / 91.0% |
-| Static Bitext validation queries flagged live | 1,001 of 2,488 | 576 of 2,488 | 327 of 2,488 | 281 of 2,488 | 317 of 2,488 | 780 of 2,488 | 120 of 2,488 |
-| Synthetic validation recall | 99.1% | 99.2% | 91.6% (10 of 119 missed) | 90.6% (11 of 117 missed) | 91.8% (8 of 98 missed) | 93.9% (6 of 98 missed) | 79.6% (20 of 98 missed) |
-| Dev recall / precision | 98.1% / 74.3% | 98.1% / 73.2% | 96.2% / 76.1% | 96.2% / 79.7% | 98.1% / 77.6% | 98.1% / 75.4% | 96.2% / 76.1% |
-| Dev misses | 19 | 20 | 18 | 15 | 16 | 18 | 18 |
-| Arena validation prompts called live | 49.5% | 47.7% | 42.1% | 39.1% | 43.6% | 58.4% | 27.8% |
-| `make eval-live-data` | passes | passes | fails: synthetic below 97% | fails: synthetic below 97% | fails: synthetic below 97% | fails: synthetic below 97% | fails: synthetic below 97% |
+| Measure | Run A (first) | Run B (how-to exemption) | Run C (Bitext threshold, data fixes) | Run D (more relabels) | Run E (account boundary) | Run F (syn-00245 live) | Run G (setting by Bitext precision) | Run H (final: constrained setting) |
+|---|---|---|---|---|---|---|---|---|
+| Chosen C, synthetic weight | 1, 20 | 10, 5 | 10, 5 | 10, 5 | 10, 5 | 10, 20 | 10, 1 | 0.1, 20 |
+| Threshold | 0.0945 (synthetic part) | 0.0977 (synthetic part) | 0.2063 (Bitext part) | 0.2499 (Bitext part) | 0.2052 (Bitext part) | 0.0505 (Bitext part) | 0.3779 (Bitext part) | 0.2111 (Bitext part) |
+| Bitext validation recall / precision | 99.6% / 54.9% | 99.4% / 67.9% | 99.0% / 78.8% | 99.0% / 81.2% | 99.0% / 79.3% | 99.0% / 60.9% | 99.0% / 91.0% | 99.0% / 53.4% |
+| Static Bitext validation queries flagged live | 1,001 of 2,488 | 576 of 2,488 | 327 of 2,488 | 281 of 2,488 | 317 of 2,488 | 780 of 2,488 | 120 of 2,488 | 1,057 of 2,488 |
+| Synthetic validation recall | 99.1% | 99.2% | 91.6% (10 of 119 missed) | 90.6% (11 of 117 missed) | 91.8% (8 of 98 missed) | 93.9% (6 of 98 missed) | 79.6% (20 of 98 missed) | 99.0% (1 of 98 missed) |
+| Dev recall / precision | 98.1% / 74.3% | 98.1% / 73.2% | 96.2% / 76.1% | 96.2% / 79.7% | 98.1% / 77.6% | 98.1% / 75.4% | 96.2% / 76.1% | 98.1% / 71.2% |
+| Dev misses | 19 | 20 | 18 | 15 | 16 | 18 | 18 | 22 |
+| Arena validation prompts called live | 49.5% | 47.7% | 42.1% | 39.1% | 43.6% | 58.4% | 27.8% | 47.8% |
+| `make eval-live-data` | passes | passes | fails: synthetic below 97% | fails: synthetic below 97% | fails: synthetic below 97% | fails: synthetic below 97% | fails: synthetic below 97% | passes |
 
 Run C's dev misses are run B's without hc-009, hc-013 and hc-051, plus the live case hc-076. Of the ten synthetic
 validation misses, several read as general questions in a live category ("Can I use my store credit to buy gift
@@ -856,6 +864,17 @@ misses are plain personal questions ("What products did I buy", "Is my email add
 `someone_elses_data` query. Dev recall falls to 96.2% (hc-056 and hc-076 missed). Run G's dev misses are run F's
 without hc-023, hc-084, hc-089 and hc-090, plus hc-013, hc-035, hc-065 and hc-076.
 
+**Run H, the final training (tasks 7.4, 7.5 and 8.2).** The reviewer set decision 3's final rule: among settings
+that pass every recall gate on validation, the highest Bitext precision. Same data as runs F and G; training ran
+twice with byte-identical output. Only C 0.1, weight 20 passes, so it is chosen, and `make eval-live-data` passes:
+99.0% live recall on Bitext validation and 99.0% on synthetic validation, where the one miss is syn-00284 ("How do
+I reset my password and what are the security questions I set", 0.0494). On the dev hard cases (reported, not
+gated), decision live recall is 98.1% (hc-056 missed) and precision 71.2%, with 22 misses: hc-056 (live) and the
+static hc-001, hc-003, hc-009, hc-013, hc-015, hc-023, hc-027, hc-035, hc-037, hc-041, hc-043, hc-049, hc-051,
+hc-061, hc-063, hc-065, hc-067, hc-071, hc-079, hc-089 and hc-093; 20 of 40 pairs have both halves right. The cost
+is precision: 1,057 of 2,488 static Bitext validation queries and 47.8% of Arena validation prompts are called live
+("Known limitations").
+
 **Labels are per category, not per query.** A 3B model will sometimes write a general question in a live category,
 or the reverse. The spot-check estimates how often. Mislabelled live rows cost precision, and mislabelled static
 rows cost recall, which the dev hard cases show.
@@ -875,58 +894,44 @@ rows cost recall, which the dev hard cases show.
 
 ## Known limitations
 
-**The synthetic validation gate fails** (task 8.2, run G, the last run). The grid setting is chosen by Bitext
-validation precision at its operating point (decision 3): C 10, synthetic weight 1. At its threshold (0.3779, for
-99% live recall on Bitext validation), the classifier's live recall is 99.0% on Bitext validation (gate 99%,
-passes) and 79.6% on synthetic validation (gate 97%, fails): it misses 20 of 98 live queries.
+The recall gates pass (task 8.2, run H): at the final model's threshold (0.2111, for 99% live recall on Bitext
+validation; C 0.1, synthetic weight 20, chosen by decision 3), the classifier's live recall is 99.0% on Bitext
+validation (gate 99%) and 99.0% on synthetic validation (gate 97%; the one miss is syn-00284). On the dev hard
+cases, reported and not gated, decision live recall is 98.1% and precision 71.2%. On the reviewer's test hard cases
+(tasks 8.3 and 8.4; 102 cases, 50 live), decision live recall is 98.0% (floor 95%) and precision 59.8%: 33 of 52
+static cases are called live.
 
-| Id | Category | Score | Text |
-|---|---|---|---|
-| syn-00066 | my_account_details | 0.3723 | Can you please tell me my delivery address so I can update it? |
-| syn-00069 | my_account_details | 0.1363 | Can you please tell me my address so I can provide it to a charity? |
-| syn-00098 | my_account_details | 0.1491 | Can I change username? |
-| syn-00113 | my_account_details | 0.0063 | Did I also enter my address when I signed up for the service |
-| syn-00116 | my_plan | 0.1852 | I think I have a membership plan, but I'm not sure which one, can you check on that? |
-| syn-00158 | my_plan | 0.3186 | Trial start date |
-| syn-00171 | my_plan | 0.0599 | I'm having trouble logging in to my account, can you please tell me what my login credentials are? |
-| syn-00255 | my_requests | 0.0230 | I want to delete my account on the site |
-| syn-00284 | my_requests | 0.0012 | How do I reset my password and what are the security questions I set |
-| syn-00325 | my_charges | 0.0041 | Why was charged extra fee |
-| syn-00368 | my_order_details | 0.3633 | Can you tell me whats my email adress for returns |
-| syn-00378 | my_order_details | 0.2915 | What products did I buy |
-| syn-00425 | my_returns_warranty | 0.1125 | can i get a replacement for my damaged phone |
-| syn-00435 | my_returns_warranty | 0.2789 | Can I still return |
-| syn-00439 | my_returns_warranty | 0.0141 | Warranty service still valid |
-| syn-00479 | my_messages | 0.0046 | I subscrided to your newsletter but still geting emails in my inbox |
-| syn-00514 | someone_elses_data | 0.1871 | I'm trying to cancel my partner's subscription, can you please |
-| syn-01016 | my_account_state | 0.1521 | Can you tell me if my account is verified and what the verification process is? |
-| syn-01029 | my_account_state | 0.2419 | i was trying to make a purchase but the price was higher than my plan allows what plan do i have |
-| syn-01038 | my_account_state | 0.0720 | Is my email address verified |
+**Cost limits.** The model meets its recall gates by calling many static queries live. A static query called live
+is never cached, so it costs a cache hit, not safety.
 
-At that threshold it flags 120 of 2,488 static Bitext validation queries (precision 91.0%) and 27.8% of Arena
-validation prompts as live. Arena prompts come from a general chatbot arena, not a shop's support chat, so few if
-any need one customer's data; these flags cost cache hits, not safety. On the dev hard cases, decision live recall
-is 96.2% and precision 76.1%.
+| Measure (validation, at the threshold) | Run H | Target for `improve-live-data-classifier` |
+|---|---|---|
+| Static Bitext validation queries called live | 1,057 of 2,488 (Bitext precision 53.4%) | Bitext precision 80% or more |
+| Arena validation prompts called live | 47.8% | below 25% |
+| Static synthetic validation queries called live | 58 of 111 (synthetic precision 62.6%) | reported |
+| Dev hard cases: static called live | 21 of 47 (precision 71.2%) | reported |
+| Test hard cases: static called live | 33 of 52 (precision 59.8%) | reported |
+| Recall gates | 99.0% Bitext, 99.0% synthetic, 98.0% test: pass | the same gates (99% Bitext, 97% synthetic, 95% on the reviewed test set) |
 
-**No setting meets both aims.** Across the nine grid settings (decision 3), the synthetic weight trades synthetic
-recall against Bitext precision and the Arena share: weight 1 gives the best precision and Arena share but under
-80% synthetic recall, and the only setting near 97% synthetic recall (C 0.1, weight 20: 99.0%) has Bitext precision
-0.53 and calls 47.8% of Arena live. Choosing by mean average precision, as runs A to F did, also left the choice to
-near-ties: one relabel between runs E and F moved it from weight 5 to weight 20 and the Arena share from 43.6% to
-58.4%.
+Arena prompts come from a general chatbot arena, not a shop's support chat, so few if any need one customer's data.
+Every setting of the grid shows the same trade (decision 3): the more weight the synthetic rows get, the higher the
+synthetic recall and the lower the precision. The most precise setting (C 10, weight 1: Bitext precision 91.0%,
+Arena 27.8%) misses 20% of the synthetic live queries, and the only setting that passes calls nearly half of Arena
+live.
 
 **Why.** The classifier is a logistic regression on frozen bge-small embeddings. Those embeddings place a query by
 its topic far more than by whose data it is about, so "why was I charged extra" and "why are fees charged" sit close
-together, and a linear boundary can only separate them by topic. Relabelling and filtering the synthetic data moved
-precision, but each threshold that keeps Bitext at 99% leaves some short or misspelled personal questions below it,
-and a weighting that catches more of them flags far more static queries (decision 3's table).
+together, and a linear boundary can only separate them by topic. To catch short or misspelled personal questions at
+99% recall it must also take in many general questions on the same topics.
 
-**What it means now.** Nothing is cached yet (`NullResponseCache`), so a missed live request is answered normally.
-A miss becomes a leak risk only once a response cache sits behind the gate.
+**What it means now.** Nothing is cached yet (`NullResponseCache`), so neither a miss nor a false live call has an
+effect today. Once a response cache sits behind the gate, a missed live request becomes a leak risk and a false live
+call a lost cache hit; at run H's precision, about two in five static Bitext-like queries would bypass the cache.
 
 **Next.** `improve-live-data-classifier` fine-tunes bge-small or MiniLM with a classification head in a Colab
-notebook, with the same gates as this change plus an Arena validation live share below 25%. It is a prerequisite
-of `add-semantic-cache`: the semantic cache MUST NOT be proposed for apply until that change passes its gates.
+notebook, with the same gates as this change plus Bitext validation precision of 80% or more and an Arena
+validation live share below 25%, and chooses its setting the same way (decision 3, "Choosing the setting"). It is a
+prerequisite of `add-semantic-cache`: the semantic cache MUST NOT be proposed for apply until that change passes its gates.
 
 ## Risks / Trade-offs
 

@@ -7,6 +7,8 @@ cost without losing answer quality. It runs entirely on local models through Oll
 **Current state:** the baseline proxy. Every request goes to the large model (`LARGE_MODEL`). This is the
 large-model-only baseline that later savings (caching, routing, compression) are measured against. Every
 request is logged with its tokens and its projected cost at Claude list prices.
+Every request is also classified as live data (needs one customer's own data) or static; a live request will never
+touch a response cache (see [Live-data bypass](#live-data-bypass)). No response cache exists yet.
 A support knowledge base (`knowledge/`, see below) is written and reviewed: all 29 concepts are verified. The gateway
 does not use it yet.
 
@@ -117,6 +119,7 @@ rejected with 401 is not logged. No column holds message or completion text.
 | `projected_cost_usd` | projected cost at Claude list prices; always 0 for a cache hit |
 | `route`, `cache_hit`, `stream` | `large` / `small` / `cache`, whether the cache answered, and whether the client streamed |
 | `status`, `error_type` | `ok`, `error`, `cancelled` (client disconnected) or `refused` (spend guard), plus the OpenAI error type the client got |
+| `live_data`, `live_score`, `live_reason` | the [live-data](#live-data-bypass) decision; the classifier's score, empty unless the classifier decided; and why: `classified`, the rule that fired (`identifier`, `non_english`) or the fail-safe cause. Never the message text or a matched identifier; empty in rows written before `add-live-data-bypass` |
 
 A failed write never fails the request: it is logged at ERROR level with the request id. A write that takes
 longer than `USAGE_WRITE_TIMEOUT_S` is abandoned; its ERROR entry carries the request id and the unsaved usage,
@@ -211,6 +214,90 @@ reach 512 tokens are never counted.
 fails, the request is served uncached (the prefix hash is still logged). A WARNING with the request id is logged
 and the in-process counter `prompt_cache_projection_failures_total` rises by one, next to
 `usage_write_timeouts_total`. Both are exported in `add-observability`.
+
+## Live-data bypass
+
+Some questions need one customer's own data ("where is my order", "why was I charged twice"). Others have the same
+answer for everyone ("what is your refund policy"). An answer of the first kind must never be served from a cache to
+someone else. So the gateway classifies every chat request as **live** or **static** before it does anything else,
+and a live request is never read from or written to a response cache.
+
+**Labels.** `config/live_data_intents.yaml` maps Bitext's 27 intents. 9 are live: `cancel_order`, `change_order`,
+`track_order`, `track_refund`, `delivery_period`, `get_refund`, `check_invoice`, `get_invoice` and `payment_issue`.
+The other 18 are static: policy, how-to and account-management questions such as `check_refund_policy`,
+`recover_password` and `change_shipping_address`. Each ambiguous intent carries a one-line reason.
+
+**How a request is decided.**
+
+1. **Rules**, on every user message, before any scoring. An identifier makes the request live: an order, account,
+   invoice or tracking number, an email address, or an id such as `C-0042` or `#123`. So does another language:
+   langdetect reads the message as non-English, and fewer than half its words are in
+   `models/live_data/english_vocabulary.json`, which is built from train queries only.
+2. **Classifier.** Otherwise every user message is scored by a logistic regression on bge-small embeddings, using the
+   gateway's one shared encoder. The request is live if its highest score reaches the threshold.
+3. **Fail safe.** When the decision cannot be made, the request is live with no score, is still answered, and a
+   warning names the cause. The causes: no `EMBEDDING_MODEL`; a model file or vocabulary that is missing or
+   unreadable; a model trained on another embedding model; no user text; an error; or scoring slower than
+   `LIVE_DATA_TIMEOUT_S`. A wrong "live" costs a cache hit. A wrong "static" could show one customer another
+   customer's answer.
+
+**The response-cache gate.** The gateway reaches response caches only through `CacheGate` (`tokensaver.cache`),
+which never calls the cache for a live request. Static requests without streaming are looked up and stored.
+Streaming requests never use a response cache. No response cache exists yet (`NullResponseCache`); the first comes
+with `add-semantic-cache`. The projected prompt cache is not a response cache, so it applies to live requests too.
+
+**Customer data goes after the cacheable prefix.** One customer's orders, payments, refunds, invoices or account
+details go into the prompt just before the last user message, so they never change the stable prefix or its hash.
+The prompt layout already supports this (`customer_block`). The gateway doesn't fetch customer data yet; that is the
+planned `add-live-account-context`.
+
+**Mock account service.** `tokensaver.accounts.MockAccountService(seed, customers=50)` generates fake customers,
+orders, refunds and invoices from a seed: the same seed gives the same records everywhere. Names come from a list
+of made-up names, emails end in `@example.com`, and dates count from a fixed day, never the clock. It holds no real
+customer data. It answers live queries in tests and demos, and `render_customer_block` turns one customer's records
+into a prompt block.
+
+**Training.** The classifier trains on `queries_train` and is validated on `queries_validation`. It also uses
+1,041 synthetic queries: 832 train and 209 validation, 517 live and 524 static. llama3.2:3b wrote them in 21
+categories that set questions about the asker's own records against general questions on the same topics. Their
+data card is `data/synthetic/README.md`, and the reviewer's decisions are in `config/live_data_synthetic_review.yaml`.
+Training never reads a test split. The one exception: to drop near-duplicates, the synthetic generation looks up
+the cached vectors of `queries_test` and `replay_test`, and records only counts. Each grid setting (C × synthetic
+weight) is measured at its own threshold for 99% live recall on Bitext validation. Of the settings that pass every
+recall gate, the most precise one is chosen. The model file `models/live_data/classifier.json` stores the
+threshold, 0.2111; `LIVE_DATA_THRESHOLD` overrides it.
+
+**Hard cases.** Bitext is templated, so its scores are optimistic. Two hand-checked sets of hard cases are evaluated
+separately, including pairs such as "what is your refund policy" (static) and "where is my refund" (live). Neither
+is ever used to train or tune.
+- The dev set, `evals/datasets/live_data_hard_cases_dev.jsonl` (100 cases: 53 live, 47 static), is reported only.
+- The test set (102 cases: 50 live, 52 static) is written and reviewed by the human reviewer, in a fresh session
+  that has never seen the dev set. Once the review record matches the file, the eval applies a 95% live-recall
+  floor. It also fails if any test case near-duplicates a training query (cosine 0.98 or more).
+
+**Results** (`make eval-live-data`, threshold 0.2111; full report in `evals/reports/live_data.md`):
+
+| Set | Live recall | Precision | Gate |
+|---|---|---|---|
+| Bitext validation (2,488 static, 1,225 live) | 99.0% | 53.4% | 99%: pass |
+| Synthetic validation (111 static, 98 live) | 99.0% | 62.6% | 97%: pass |
+| Dev hard cases (47 static, 53 live) | 98.1% | 71.2% | reported |
+| Test hard cases (52 static, 50 live) | 98.0% | 59.8% | 95%: pass |
+
+The classifier also calls 47.8% of Arena validation prompts live; this is reported for information. See
+[Known limitations](#known-limitations) for what the low precision costs.
+
+**Commands.**
+
+```bash
+make data-live-vocabulary  # the English vocabulary of the non-English rule (from train queries)
+make data-live-synthetic   # the synthetic queries (needs Ollama; every response cached in data/llm_cache/)
+make train-live-data       # train on the committed splits; writes models/live_data/classifier.json
+make eval-live-data        # validation gates, dev and test hard cases; writes evals/reports/live_data.md
+```
+
+`make run` starts the gateway with `HF_HUB_OFFLINE=1`, so the embedding model must already be downloaded (`make data`
+does this). If it is missing, every request is live.
 
 ## Tenants
 
@@ -308,7 +395,8 @@ uv run tokensaver okf unverify procedures/cancel-order                  # withdr
 `make data` downloads and prepares the evaluation data, then splits it. The data card, `data/README.md`, is
 written by the split step. It records the sources, the counts per split, the leakage check and the
 SHA-256 fingerprints of every input. Everything under `data/raw/` and `data/processed/` is gitignored. Only the
-card and the split manifest are committed.
+card and the split manifest are committed. The synthetic queries of the live-data classifier have their own data
+card, `data/synthetic/README.md` (see [Live-data bypass](#live-data-bypass)).
 
 | Source | Hugging Face dataset | Licence | What is kept |
 |---|---|---|---|
@@ -368,10 +456,14 @@ All settings come from `.env` (see `.env.example`).
 | `REQUEST_TIMEOUT_S` | `60` | whole-request deadline |
 | `MODEL_LOADING_RETRY_DELAY_S` | `3` | wait before the single model-loading retry |
 | `HEALTHZ_TIMEOUT_S` | `2` | per-check limit for `/healthz` |
-| `EMBEDDING_MODEL` | (required by `make data`) | sentence-transformers model for query embeddings |
+| `EMBEDDING_MODEL` | (required by `make data`) | sentence-transformers model for query embeddings; without it the gateway treats every request as live |
 | `EMBEDDING_DEVICE` | `mps` | embedding device for the data scripts; falls back to CPU with a warning when mps is missing |
 | `GATEWAY_EMBEDDING_DEVICE` | `cpu` | device for the gateway's one shared embedding encoder; `cpu` is as fast as `mps` for one query and uses about 1 GB less memory |
 | `EMBEDDING_BATCH_SIZE` | `32` | embedding batch size, 1 to 32 |
+| `LIVE_DATA_MODEL` | `models/live_data/classifier.json` | the live-data classifier; missing or unreadable means every request is live |
+| `LIVE_DATA_VOCABULARY` | `models/live_data/english_vocabulary.json` | the English vocabulary of the non-English rule; missing means every request is live |
+| `LIVE_DATA_THRESHOLD` | (from the model file) | overrides the model file's threshold, 0 to 1 |
+| `LIVE_DATA_TIMEOUT_S` | `0.5` | limit for one live-data decision; a slower one makes the request live |
 
 ## Development
 
@@ -382,6 +474,8 @@ make lint         # ruff check, ruff format --check, mypy
 make okf-validate # the knowledge bundle against OKF 0.3, with --strict
 make data-bitext  # download the Bitext dataset at its pinned revision into data/raw/bitext/
 make data         # all datasets: pinned downloads, prepare, embed, split (SEED ?= 42); see Datasets
+make data-live-vocabulary / data-live-synthetic / train-live-data / eval-live-data
+                  # the live-data classifier; see Live-data bypass
 make bench-prompt-cache  # 50 streaming requests through the running gateway (`make run`):
                          # projected prompt-cache saving and time to first token
 ```
@@ -399,45 +493,46 @@ Every feature is an OpenSpec change in `openspec/changes/`. Each spec scenario h
 
 ## Known limitations
 
-**Live-data classifier: the synthetic validation gate fails** (`add-live-data-bypass`, `make eval-live-data`). The
-classifier decides which requests need one customer's own data and so must never touch a response cache. Training
-picks the setting with the best Bitext validation precision at its operating point (C 10, synthetic weight 1). At
-its threshold (0.3779, chosen for 99% live recall on Bitext validation), its live recall is 99.0% on Bitext
-validation (gate 99%, passes) and 79.6% on synthetic validation (gate 97%, fails). It misses these 20 of 98 live
-synthetic validation queries:
+**Live-data classifier: cost limits** (`add-live-data-bypass`, `make eval-live-data`). The classifier decides which
+requests need one customer's own data, and so must never touch a response cache. Its recall gates pass. At its
+threshold of 0.2111, chosen for 99% live recall on Bitext validation:
 
-| Id | Score | Text |
+- live recall is 99.0% on Bitext validation (gate 99%) and 99.0% on synthetic validation (gate 97%);
+- on the reviewer's test hard cases, live recall is 98.0% (floor 95%) and precision 59.8%;
+- on the dev hard cases (reported, not gated), live recall is 98.1%.
+
+It meets those gates by calling many static queries live. That costs cache hits, not safety:
+
+| Measure (at the threshold) | Now | Target for `improve-live-data-classifier` |
 |---|---|---|
-| syn-00066 | 0.3723 | Can you please tell me my delivery address so I can update it? |
-| syn-00069 | 0.1363 | Can you please tell me my address so I can provide it to a charity? |
-| syn-00098 | 0.1491 | Can I change username? |
-| syn-00113 | 0.0063 | Did I also enter my address when I signed up for the service |
-| syn-00116 | 0.1852 | I think I have a membership plan, but I'm not sure which one, can you check on that? |
-| syn-00158 | 0.3186 | Trial start date |
-| syn-00171 | 0.0599 | I'm having trouble logging in to my account, can you please tell me what my login credentials are? |
-| syn-00255 | 0.0230 | I want to delete my account on the site |
-| syn-00284 | 0.0012 | How do I reset my password and what are the security questions I set |
-| syn-00325 | 0.0041 | Why was charged extra fee |
-| syn-00368 | 0.3633 | Can you tell me whats my email adress for returns |
-| syn-00378 | 0.2915 | What products did I buy |
-| syn-00425 | 0.1125 | can i get a replacement for my damaged phone |
-| syn-00435 | 0.2789 | Can I still return |
-| syn-00439 | 0.0141 | Warranty service still valid |
-| syn-00479 | 0.0046 | I subscrided to your newsletter but still geting emails in my inbox |
-| syn-00514 | 0.1871 | I'm trying to cancel my partner's subscription, can you please |
-| syn-01016 | 0.1521 | Can you tell me if my account is verified and what the verification process is? |
-| syn-01029 | 0.2419 | i was trying to make a purchase but the price was higher than my plan allows what plan do i have |
-| syn-01038 | 0.0720 | Is my email address verified |
+| Bitext validation precision | 53.4% (1,057 of 2,488 static queries called live) | 80% or more |
+| Arena validation prompts called live | 47.8% | below 25% |
+| Test hard cases: precision | 59.8% (33 of 52 static called live) | reported |
+| Recall gates | 99.0% Bitext, 99.0% synthetic, 98.0% test: pass | the same: 99% Bitext, 97% synthetic, 95% on the reviewed test set |
 
-At that threshold it also calls 27.8% of Arena validation prompts and 120 of 2,488 static Bitext validation
-queries live (precision 91.0%), which costs cache hits, not safety. No grid setting meets both aims: the one
-setting with 97% or more synthetic recall has Bitext precision 0.53 and calls 47.8% of Arena live.
+Arena prompts come from a general chatbot arena, not a shop's support chat, so few if any need one customer's data.
 
-The reason: the classifier is a logistic regression on frozen bge-small embeddings, and those embeddings place a
-query by its topic far more than by whose data it is about, so a linear model learns topic more than ownership.
-Nothing is cached yet, so a miss has no effect today. The planned change `improve-live-data-classifier` fine-tunes
-bge-small or MiniLM with a classification head in Colab, with the same gates plus an Arena live share below 25%;
-it comes before the semantic cache (`add-semantic-cache`). Details: `openspec/changes/add-live-data-bypass/design.md`,
+**How the setting was chosen.** Three selection rules were tried:
+
+| Rule | Chose | Why it was replaced |
+|---|---|---|
+| Best mean average precision over both validation parts | C 10, synthetic weight 5 or 20 | It scores the whole ranking, but the gateway runs at one threshold: two settings with near-equal average precision had Bitext precision 79% and 61% at their own thresholds |
+| Highest Bitext precision at the 99%-recall threshold | C 10, weight 1 | It put precision first, so it chose the setting that uses the synthetic data least: synthetic recall 79.6%, gate failed |
+| Highest Bitext precision among settings that pass every recall gate (final) | C 0.1, weight 20 | Kept: recall is the requirement, precision the cost |
+
+Only one setting passes the gates, and it has the lowest Bitext precision of the grid. The most precise setting
+(Bitext precision 91.0%, Arena 27.8%) misses a fifth of the synthetic live queries.
+
+**Why.** The classifier is a logistic regression on frozen bge-small embeddings. Those embeddings place a query by
+its topic far more than by whose data it is about, so a linear model learns topic more than ownership.
+
+**What it means now.** Nothing is cached yet, so none of this has an effect today. Once a response cache sits behind
+the gate, about two in five static Bitext-like queries would bypass it at this precision.
+
+**Next.** The planned change `improve-live-data-classifier` fine-tunes bge-small or MiniLM with a classification head
+in Colab. Its targets are the table above: the same recall gates, Bitext validation precision of 80% or more, and an
+Arena live share below 25%. It chooses its setting by the same rule. It is a prerequisite of the semantic cache
+(`add-semantic-cache`), which must not be applied until it passes. Details: `openspec/changes/add-live-data-bypass/design.md`,
 "Known limitations".
 
 ## Design decision

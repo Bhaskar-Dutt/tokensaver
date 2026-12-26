@@ -1,0 +1,7 @@
+{
+  "file": "evals/datasets/live_data_hard_cases_test.jsonl",
+  "sha256": "2154e6bc7e321f95615f85a18589f8aee036b2e506265cc639b8dca9fc9a7048",
+  "cases": 102,
+  "reviewed_by": "Boss",
+  "reviewed_on": "2026-12-26"
+}

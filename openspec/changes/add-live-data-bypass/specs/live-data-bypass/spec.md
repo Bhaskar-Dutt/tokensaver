@@ -212,26 +212,31 @@ part has no live query.
 
 ### Requirement: Grid setting choice
 Training SHALL measure every grid setting (C, synthetic weight) at its own threshold for 99% live recall on Bitext
-validation and choose the one with the highest Bitext validation precision there. Settings within 0.005 of it MUST
-count as tied, won by the highest synthetic validation recall, then the lower synthetic weight, then the lower C.
-The model file MUST list each setting's average precision, threshold, Bitext precision, synthetic recall and Arena
-live share.
+validation. Among settings passing every recall gate there (99% Bitext, 97% synthetic) it MUST choose the highest
+Bitext precision, ties within 0.005 won by the lower synthetic weight, then the lower C. If none passes, it MUST
+choose the highest synthetic recall and record the failure. The model file MUST list every setting.
 
-#### Scenario: The setting with the highest Bitext precision is chosen
-- **GIVEN** settings (C 10, weight 5) with Bitext precision 0.793, (C 10, weight 20) with 0.609 and (C 1, weight 5) with 0.770, each at its 99%-recall threshold
+#### Scenario: The passing setting with the highest Bitext precision is chosen
+- **GIVEN** settings (C 10, weight 1) with Bitext precision 0.910 and synthetic recall 0.796, (C 0.1, weight 20) with 0.534 and 0.990, and (C 1, weight 20) with 0.620 and 0.970, each at its 99%-recall threshold
 - **WHEN** the setting is chosen
-- **THEN** it is C 10, weight 5, whatever the settings' average precision
+- **THEN** it is C 1, weight 20: the most precise setting misses the 97% synthetic gate
 
-#### Scenario: A precision tie is broken by synthetic recall, then synthetic weight
-- **GIVEN** settings with Bitext precision 0.800, 0.796 and 0.790 and synthetic recall 0.90, 0.95 and 0.99
+#### Scenario: A precision tie among passing settings is broken by lower synthetic weight
+- **GIVEN** passing settings (C 10, weight 20) with Bitext precision 0.800 and (C 1, weight 5) with 0.797
 - **WHEN** the setting is chosen
-- **THEN** the second wins: the first two are tied within 0.005 and it has the higher synthetic recall
-- **AND** between tied settings with equal synthetic recall, the lower synthetic weight wins, then the lower C
+- **THEN** it is C 1, weight 5, the lower synthetic weight
+- **AND** between tied settings of equal weight, the lower C wins
+
+#### Scenario: If no setting passes, the highest synthetic recall is chosen
+- **GIVEN** training data on which no grid setting reaches 97% synthetic validation recall
+- **WHEN** the classifier is trained
+- **THEN** the chosen setting has the highest synthetic validation recall of the grid
+- **AND** the model file records that the chosen setting does not pass the gates
 
 #### Scenario: Every grid setting is reported at its operating point
 - **GIVEN** a trained classifier
 - **WHEN** its model file is read
-- **THEN** it lists all nine settings with average precision, threshold, Bitext precision, synthetic recall and Arena live share, and names the chosen one, whose threshold is the model's
+- **THEN** it lists all nine settings with average precision, threshold, Bitext recall and precision, synthetic recall, Arena live share and whether they pass the gates, and names the chosen one, whose threshold is the model's
 
 ### Requirement: Hard-case evaluation
 Two hand-checked sets of queries labelled live or static SHALL exist, with live/static pairs and phrasings unlike
