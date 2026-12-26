@@ -3,10 +3,12 @@
 There is no module-level app, so importing this module needs no .env or environment.
 """
 
+import logging
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime
 
+import anyio
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -14,7 +16,15 @@ from redis.asyncio import Redis
 
 from tokensaver.accounting.prices import PriceTable
 from tokensaver.accounting.store import PostgresUsageStore, UsageStore
+from tokensaver.cache import CacheGate, ResponseCache
+from tokensaver.classifier.live_data import (
+    Classifier,
+    LiveDataMetrics,
+    build_classifier,
+    warm_up,
+)
 from tokensaver.db import make_engine, make_sessionmaker
+from tokensaver.embeddings import SharedEncoder, load_encoder
 from tokensaver.gateway import proxy
 from tokensaver.gateway import usage as usage_report
 from tokensaver.gateway.errors import register_error_handlers
@@ -37,6 +47,26 @@ from tokensaver.providers import Provider, build_provider
 from tokensaver.settings import Settings, get_settings
 from tokensaver.tenants import PostgresTenantStore, TenantStore
 
+log = logging.getLogger(__name__)
+
+
+async def start_encoder(
+    settings: Settings, encoder: SharedEncoder | None
+) -> tuple[SharedEncoder | None, str | None]:
+    """The process's one shared encoder (or the given one) and, if it failed, why.
+
+    Loading takes a few seconds, so it runs in a worker thread. A failure leaves the gateway
+    running with no encoder: the live-data classifier then treats every request as live.
+    """
+    if encoder is not None or settings.embedding_model is None:
+        return encoder, None
+    model, device = settings.embedding_model, settings.gateway_embedding_device
+    try:
+        return await anyio.to_thread.run_sync(load_encoder, model, device), None
+    except Exception as exc:  # noqa: BLE001 - the gateway still starts, failing safe
+        log.warning("embedding model %s did not load: %s", model, exc)
+        return None, f"{type(exc).__name__}: {exc}"
+
 
 def create_app(
     settings: Settings | None = None,
@@ -46,6 +76,9 @@ def create_app(
     usage_store: UsageStore | None = None,
     clock: Callable[[], datetime] | None = None,
     prompt_cache_store: PromptCacheStore | None = None,
+    encoder: SharedEncoder | None = None,
+    live_data: Classifier | None = None,
+    response_cache: ResponseCache | None = None,
 ) -> FastAPI:
     """Build the gateway. Anything not passed in is created when the app starts.
 
@@ -54,6 +87,11 @@ def create_app(
     `uvicorn --factory` refuses to start. A paid provider with MAX_SPEND_USD=0 fails at
     startup. Without `settings`, they are read from the environment and `.env` now, when
     the factory runs, not at import.
+
+    The embedding encoder (from EMBEDDING_MODEL, on GATEWAY_EMBEDDING_DEVICE) and the live-data
+    classifier are built in the lifespan unless passed in, and the classifier is warmed up through
+    the request path; none of this ever stops the gateway from starting (it fails safe).
+    The response cache defaults to `NullResponseCache`; it always sits behind a `CacheGate`.
     """
     settings = settings if settings is not None else get_settings()
     prices = PriceTable.load(settings.prices_file, settings.price_profile)
@@ -100,6 +138,12 @@ def create_app(
 
             now = clock or utc_now
             cache_metrics = PromptCacheMetrics()
+            live_metrics = LiveDataMetrics()
+            shared_encoder, encoder_error = await start_encoder(settings, encoder)
+            classifier = live_data or build_classifier(
+                settings, shared_encoder, encoder_error, live_metrics
+            )
+            await warm_up(classifier)
             app.state.services = Services(
                 settings=settings,
                 provider=active_provider,
@@ -117,6 +161,10 @@ def create_app(
                     timeout_s=settings.prompt_cache_timeout_s,
                 ),
                 prompt_cache_metrics=cache_metrics,
+                live_data=classifier,
+                response_cache=CacheGate(response_cache),
+                encoder=shared_encoder,
+                live_data_metrics=live_metrics,
                 clock=now,
             )
             yield

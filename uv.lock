@@ -2376,6 +2376,8 @@ dependencies = [
     { name = "anyio" },
     { name = "fastapi" },
     { name = "httpx" },
+    { name = "langdetect" },
+    { name = "numpy" },
     { name = "openai" },
     { name = "prometheus-client" },
     { name = "psycopg", extra = ["binary"] },
@@ -2383,6 +2385,7 @@ dependencies = [
     { name = "python-dotenv" },
     { name = "pyyaml" },
     { name = "redis" },
+    { name = "sentence-transformers" },
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "uvicorn", extra = ["standard"] },
 ]
@@ -2390,12 +2393,11 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "datasets" },
-    { name = "langdetect" },
     { name = "mypy" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "ruff" },
-    { name = "sentence-transformers" },
+    { name = "scikit-learn" },
     { name = "types-pyyaml" },
 ]
 
@@ -2405,6 +2407,8 @@ requires-dist = [
     { name = "anyio", specifier = ">=4.16.0" },
     { name = "fastapi", specifier = ">=0.168.1" },
     { name = "httpx", specifier = ">=0.29.0" },
+    { name = "langdetect", specifier = ">=1.0.9" },
+    { name = "numpy", specifier = ">=2.5.5" },
     { name = "openai", specifier = ">=3.69.1" },
     { name = "prometheus-client", specifier = ">=0.26.0" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3.10" },
@@ -2412,6 +2416,7 @@ requires-dist = [
     { name = "python-dotenv", specifier = ">=1.2.4" },
     { name = "pyyaml", specifier = ">=6.0.5" },
     { name = "redis", specifier = ">=8.2.1" },
+    { name = "sentence-transformers", specifier = ">=6.3.0" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.1.10" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.57.0" },
 ]
@@ -2419,12 +2424,11 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "datasets", specifier = ">=5.2.0" },
-    { name = "langdetect", specifier = ">=1.0.9" },
     { name = "mypy", specifier = ">=2.4.1" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "pytest-asyncio", specifier = ">=1.5.0" },
     { name = "ruff", specifier = ">=0.17.7" },
-    { name = "sentence-transformers", specifier = ">=6.3.0" },
+    { name = "scikit-learn", specifier = ">=1.10.0" },
     { name = "types-pyyaml", specifier = ">=6.0.12.20261217" },
 ]
 

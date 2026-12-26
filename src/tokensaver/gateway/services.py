@@ -9,9 +9,17 @@ from fastapi import Request
 from tokensaver.accounting.prices import PriceTable
 from tokensaver.accounting.recorder import UsageMetrics, UsageRecord, record_usage
 from tokensaver.accounting.store import UsageStore
+from tokensaver.cache import CacheGate
+from tokensaver.classifier.live_data import (
+    Classifier,
+    LiveDataMetrics,
+    LiveDecision,
+    fail_safe_decision,
+)
+from tokensaver.embeddings import SharedEncoder
 from tokensaver.gateway.health import HealthCheck
 from tokensaver.prompting import PromptCacheMetrics, PromptCacheProjector
-from tokensaver.providers import Provider
+from tokensaver.providers import ChatCompletionRequest, Provider
 from tokensaver.settings import Settings
 from tokensaver.tenants import TenantStore
 
@@ -29,9 +37,21 @@ class Services:
     prices: PriceTable
     usage: UsageStore
     prompt_cache: PromptCacheProjector
+    live_data: Classifier
+    response_cache: CacheGate
+    # The one embedding encoder of this process (CLAUDE.md); None without EMBEDDING_MODEL.
+    encoder: SharedEncoder | None = None
+    live_data_metrics: LiveDataMetrics = field(default_factory=LiveDataMetrics)
     metrics: UsageMetrics = field(default_factory=UsageMetrics)
     prompt_cache_metrics: PromptCacheMetrics = field(default_factory=PromptCacheMetrics)
     clock: Callable[[], datetime] = utc_now
+
+    async def decide(self, request: ChatCompletionRequest) -> LiveDecision:
+        """The live-data decision. Never raises: a failing classifier means live."""
+        try:
+            return await self.live_data.decide(request)
+        except Exception:  # noqa: BLE001 - an undecidable request is live (fail safe)
+            return fail_safe_decision(self.live_data_metrics, "error")
 
     async def record(self, record: UsageRecord) -> bool:
         """Store one request's usage row. Never raises (see `record_usage`)."""

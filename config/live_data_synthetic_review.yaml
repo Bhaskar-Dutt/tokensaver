@@ -1,0 +1,72 @@
+# The reviewer's spot-check of the synthetic live-data queries (add-live-data-bypass, task 7.3).
+# `make data-live-synthetic` drops every `removed` query on every run, matched by text and label, and gives every
+# `relabelled` query its new `label`, matched by text (the id is the one the reviewer saw; ids can change on later
+# runs). It records this file in the data card. Only the reviewer decides what goes here.
+reviewer: Boss
+removed:
+  - id: syn-00654
+    label: static
+    text: "I want to return an item that is damaged"
+    reason: "about the writer's own damaged item, not a general question"
+  - id: syn-00656
+    label: static
+    text: "I had a refund for an item thats still in good condition"
+    reason: "about the writer's own past refund, not a general question"
+  - id: syn-00884
+    label: static
+    text: "if so how do i get it"
+    reason: "a fragment that makes no sense on its own"
+  - id: syn-00944
+    label: static
+    text: "can you help me with a refund can i get one"
+    reason: "asks about the writer's own refund, not a general question"
+  - id: syn-00952
+    label: static
+    text: "Can u send me some gift vouchrs for my friends"
+    reason: "asks for an action on the writer's own behalf, not a general question"
+  - id: syn-00538
+    label: live
+    text: "I'm a customer, what's name?"
+    reason: "garbled; asks about no personal record"
+relabelled:
+  - id: syn-01076
+    label: static
+    text: "What is the difference between free and paid"
+    reason: "asks how the plans work, not about the asker's own state"
+  - id: syn-01075
+    label: static
+    text: "How do I get to my account settings"
+    reason: "a how-to question, not about the asker's own state"
+  - id: syn-01077
+    label: static
+    text: "Can I upgrade to a higher plan"
+    reason: "asks whether upgrading is possible in general, not about the asker's own state"
+  - id: syn-01066
+    label: static
+    text: "i saw another customer with the same membership tier as me do they get any more features"
+    reason: "asks what a membership tier includes, not about the asker's own state (picked by the implementer under the reviewer's rule, confirmed by the reviewer)"
+  - id: syn-00056
+    label: static
+    text: "Can I change my password if my account is locked?"
+    reason: "asks whether a password can be changed while an account is locked, in general"
+  - id: syn-00127
+    label: static
+    text: "i need to change my plan what's the difference between free and premium"
+    reason: "asks how the plans differ, not about the asker's own state"
+  - id: syn-00221
+    label: static
+    text: "Can I use my store credit to buy gift cards"
+    reason: "asks whether store credit can buy gift cards, in general"
+  - id: syn-00238
+    label: static
+    text: "I need to change my country of origin on my account."
+    reason: "an account edit, which Bitext's edit_account labels static"
+  - id: syn-00245
+    label: live
+    text: "i want to change my password whats the new one again"
+    reason: "asks for the asker's own password, which the account boundary had made static"
+kept:
+  - id: syn-00820
+    label: static
+    text: "Change my email address now"
+    reason: "matches Bitext edit_account, which is static"

@@ -1,0 +1,46 @@
+# Live or static, per Bitext intent (add-live-data-bypass, design decision 1; approved in review).
+# live:   answering needs a specific customer's order, payment, refund, invoice or account state.
+# static: a policy or how-to answer, the same for every customer.
+# An ambiguous intent carries a one-line reason. Every one of Bitext's 27 intents appears exactly once.
+live:
+  - intent: cancel_order
+  - intent: change_order
+  - intent: track_order
+  - intent: track_refund
+  - intent: delivery_period
+    reason: Most queries ask when their own parcel arrives, which needs that order's shipping state.
+  - intent: get_refund
+    reason: Queries point at one payment ("I paid ... for this order"); eligibility depends on that order.
+  - intent: check_invoice
+    reason: Queries name one invoice or purchase ("bill #00108", "invoices from last purchase").
+  - intent: get_invoice
+    reason: Phrased as how-to, but asks for one invoice ("invoice #85632"), whose existence the answer depends on.
+  - intent: payment_issue
+    reason: Reports a failed payment; resolving it needs that payment's state.
+static:
+  - intent: place_order
+  - intent: change_shipping_address
+    reason: Asks how to update the address; the steps are the same for everyone (an order in transit is change_order).
+  - intent: set_up_shipping_address
+  - intent: delivery_options
+  - intent: check_cancellation_fee
+    reason: Asks for the fee schedule, a policy, not one order's fee.
+  - intent: check_payment_methods
+  - intent: check_refund_policy
+  - intent: create_account
+  - intent: delete_account
+    reason: The action happens in the account system; the answer is the same steps for everyone.
+  - intent: edit_account
+    reason: As delete_account.
+  - intent: switch_account
+    reason: As delete_account.
+  - intent: recover_password
+    reason: Generic reset steps; the answer holds no account state.
+  - intent: registration_problems
+    reason: How to report a sign-up problem; generic.
+  - intent: complaint
+    reason: How to file a complaint; a procedure, not one order's state.
+  - intent: review
+  - intent: contact_customer_service
+  - intent: contact_human_agent
+  - intent: newsletter_subscription

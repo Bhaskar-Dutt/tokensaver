@@ -64,6 +64,10 @@ class UsageRecord:
     usage_estimated: bool = False
     # The projected prompt cache's decision; None when the request had no stable prefix.
     cache: CacheProjection | None = None
+    # The live-data decision (add-live-data-bypass); the score is None when it failed safe.
+    live_data: bool | None = None
+    live_score: float | None = None
+    live_reason: str | None = None
 
 
 def estimate_text_tokens(chars: int) -> int:
@@ -136,6 +140,9 @@ def price_record(
         error_type=record.error_type,
         cache_write_input_tokens=written,
         prefix_hash=record.cache.prefix_hash if record.cache is not None else None,
+        live_data=record.live_data,
+        live_score=record.live_score,
+        live_reason=record.live_reason,
     )
 
 

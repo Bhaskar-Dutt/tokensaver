@@ -157,3 +157,40 @@ def test_invalid_keep_alive_is_rejected_at_startup(
     get_settings.cache_clear()
     gateway_env.setenv("OLLAMA_KEEP_ALIVE", "1h30m")
     assert create_app().title == "TokenSaver gateway"
+
+
+# --- add-live-data-bypass ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("bad", ["1.5", "-0.1", "nan"])
+def test_a_threshold_outside_0_to_1_is_refused(
+    gateway_env: pytest.MonkeyPatch, bad: str
+) -> None:
+    gateway_env.setenv("LIVE_DATA_THRESHOLD", bad)
+
+    with pytest.raises(ValidationError) as info:
+        create_app()
+
+    assert "LIVE_DATA_THRESHOLD" in str(info.value)
+
+
+def test_live_data_settings_have_defaults(gateway_env: pytest.MonkeyPatch) -> None:
+    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+
+    assert settings.embedding_model is None
+    assert settings.gateway_embedding_device == "cpu"
+    assert settings.live_data_model == Path("models/live_data/classifier.json")
+    assert settings.live_data_threshold is None
+    assert settings.live_data_timeout_s == 0.5
+
+    gateway_env.setenv("LIVE_DATA_THRESHOLD", "0.25")
+    assert Settings(_env_file=None).live_data_threshold == 0.25  # type: ignore[call-arg]
+
+
+def test_the_live_data_timeout_must_be_positive(
+    gateway_env: pytest.MonkeyPatch,
+) -> None:
+    gateway_env.setenv("LIVE_DATA_TIMEOUT_S", "0")
+
+    with pytest.raises(ValidationError, match="live_data_timeout_s"):
+        create_app()

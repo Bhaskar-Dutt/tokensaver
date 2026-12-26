@@ -1,4 +1,4 @@
-.PHONY: up up-obs down run db-migrate test test-ollama lint okf-validate data-bitext data bench-prompt-cache eval-fast eval-nightly eval-import final-eval
+.PHONY: up up-obs down run db-migrate test test-ollama lint okf-validate data-bitext data data-live-vocabulary data-live-synthetic train-live-data eval-live-data bench-prompt-cache eval-fast eval-nightly eval-import final-eval
 
 up:
 	docker compose up -d
@@ -10,7 +10,7 @@ down:
 	docker compose --profile observability down
 
 run:
-	uv run uvicorn --factory tokensaver.gateway.app:create_app --reload --port 8000
+	HF_HUB_OFFLINE=1 uv run uvicorn --factory tokensaver.gateway.app:create_app --reload --port 8000 --log-config config/logging.yaml
 
 db-migrate:
 	uv run alembic upgrade head
@@ -42,6 +42,20 @@ data: data-bitext
 	uv run python scripts/prepare_datasets.py --seed $(SEED) prepare
 	uv run python scripts/prepare_datasets.py --seed $(SEED) embed
 	uv run python scripts/prepare_datasets.py --seed $(SEED) split
+
+# The live-data classifier (add-live-data-bypass): build the English vocabulary of the non-English rule, generate the
+# synthetic queries (needs Ollama), train on the committed splits, then evaluate.
+data-live-vocabulary:
+	uv run python scripts/build_english_vocabulary.py
+
+data-live-synthetic:
+	uv run python scripts/generate_live_data_synthetic.py
+
+train-live-data:
+	uv run python scripts/train_live_data.py
+
+eval-live-data:
+	uv run python scripts/eval_live_data.py
 
 eval-fast:
 	uv run python -m tokensaver.evals.run --suite pr

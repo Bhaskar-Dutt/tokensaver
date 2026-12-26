@@ -36,6 +36,9 @@ class UsageRow:
     error_type: str | None
     cache_write_input_tokens: int = 0
     prefix_hash: str | None = None
+    live_data: bool | None = None
+    live_score: float | None = None
+    live_reason: str | None = None
 
 
 @dataclass(frozen=True)

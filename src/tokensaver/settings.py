@@ -69,6 +69,20 @@ class Settings(BaseSettings):
     # Longest one prompt-cache store call may take before the request goes ahead uncached.
     prompt_cache_timeout_s: float = Field(default=0.5, gt=0.0)
 
+    # Live-data bypass (add-live-data-bypass). The one shared embedding encoder is built from
+    # EMBEDDING_MODEL; without it, every request is treated as live (the fail-safe side).
+    embedding_model: str | None = None
+    # The gateway's own device. One short query at a time is as fast on the CPU as on mps and
+    # takes about 1 GB less memory; the data scripts keep EMBEDDING_DEVICE (mps) for batches.
+    gateway_embedding_device: str = "cpu"
+    live_data_model: Path = Path("models/live_data/classifier.json")
+    # The English vocabulary that gates the non-English rule; missing, every request is live.
+    live_data_vocabulary: Path = Path("models/live_data/english_vocabulary.json")
+    # Overrides the threshold saved in the model file when set.
+    live_data_threshold: float | None = None
+    # Longest the live/static decision may take before the request is treated as live.
+    live_data_timeout_s: float = Field(default=0.5, gt=0.0)
+
     @field_validator("ollama_keep_alive")
     @classmethod
     def _ollama_duration(cls, value: str) -> str:
@@ -90,6 +104,16 @@ class Settings(BaseSettings):
         return _one_of(
             value, get_args(PromptCacheScope.__value__), "PROMPT_CACHE_SCOPE"
         )
+
+    @field_validator("live_data_threshold")
+    @classmethod
+    def _threshold_is_a_probability(cls, value: float | None) -> float | None:
+        # `not (0 <= value <= 1)` also rejects NaN.
+        if value is not None and not 0 <= value <= 1:
+            raise ValueError(
+                f"LIVE_DATA_THRESHOLD must be between 0 and 1 (got {value})"
+            )
+        return value
 
     @field_validator("usage_write_timeout_s")
     @classmethod

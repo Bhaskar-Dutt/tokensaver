@@ -21,9 +21,12 @@ guardrails, reliability, evals, observability.
   both models are loaded; expect a few seconds of load time when switching between small and large.
 - Generation is slow on CPU/GPU-shared memory: cap MAX_OUTPUT_TOKENS (256) and keep replay sets small
   (1,000 queries). Long replays run overnight or in Colab.
-- Embeddings: BAAI/bge-small-en-v1.5 via sentence-transformers, device "mps" with CPU fallback, batch size 32 or less.
+- Embeddings: BAAI/bge-small-en-v1.5 via sentence-transformers, batch size 32 or less. Data scripts use
+  EMBEDDING_DEVICE ("mps", CPU fallback); the gateway uses GATEWAY_EMBEDDING_DEVICE ("cpu": as fast for one query,
+  about 1 GB less memory).
 - One shared embedding encoder per gateway process, created once in the app lifespan (`Services.encoder`, from
   `add-live-data-bypass`). The live-data classifier, the semantic cache and RAG reuse it; never load a second copy.
+  Warm up through the same path a request takes (worker thread and lock), not with a bare encode.
 - No local LLM inference larger than 3B parameters. No local fine-tuning of transformers.
   GPU training goes in a Colab notebook in `notebooks/`; the trained artefact is saved to `models/`
   and the same training logic is kept as a script in `scripts/` for reproducibility.

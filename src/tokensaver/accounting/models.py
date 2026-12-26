@@ -9,6 +9,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Double,
     ForeignKey,
     Identity,
     Index,
@@ -72,3 +73,9 @@ class RequestLogRow(Base):
     latency_ms: Mapped[int] = mapped_column(Integer)
     status: Mapped[str] = mapped_column(Text)
     error_type: Mapped[str | None] = mapped_column(Text)
+    # The live-data decision and its score (add-live-data-bypass, migration 0005). The score
+    # is NULL when the decision failed safe; both are NULL in rows written before 0005.
+    live_data: Mapped[bool | None] = mapped_column(Boolean)
+    live_score: Mapped[float | None] = mapped_column(Double)
+    # Why: `classified`, the rule that fired, or the fail-safe cause. Never the text or a matched identifier.
+    live_reason: Mapped[str | None] = mapped_column(Text)

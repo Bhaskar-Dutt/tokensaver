@@ -24,6 +24,7 @@ from tests.fakes import (
     raw_stream,
     running_gateway,
 )
+from tokensaver.accounts import MockAccountService, render_customer_block
 from tokensaver.prompting import build_layout
 from tokensaver.providers import ChatCompletionRequest, ProviderUpstreamError
 
@@ -89,6 +90,33 @@ def test_client_messages_are_never_reordered() -> None:
     assert [(m.role, m.content) for m in layout.request.messages] == messages
     assert layout.prefix is not None
     assert [(m.role, m.content) for m in layout.prefix.messages] == [("system", "A")]
+
+
+def test_customer_data_does_not_change_the_prefix_hash() -> None:
+    records = MockAccountService(7).records("C-0001")
+    assert records is not None
+    block = render_customer_block(records)
+    request = a_request(
+        ("system", "S"), ("user", "U1"), ("assistant", "A1"), ("user", "U2")
+    )
+
+    without = build_layout(request)
+    with_data = build_layout(request, customer_block=block)
+
+    assert without.prefix is not None and with_data.prefix is not None
+    assert with_data.prefix.hash == without.prefix.hash
+    assert [(m.role, m.content) for m in with_data.request.messages] == [
+        ("system", "S"),
+        ("user", "U1"),
+        ("assistant", "A1"),
+        ("system", block),
+        ("user", "U2"),
+    ]
+    # With a context block too, the customer data still stays out of the prefix.
+    both = build_layout(request, context_block="C", customer_block=block)
+    assert both.prefix is not None
+    assert both.prefix.hash == build_layout(request, context_block="C").prefix.hash  # type: ignore[union-attr]
+    assert block not in both.prefix.canonical.decode()
 
 
 def test_developer_messages_and_tools_belong_to_the_stable_prefix() -> None:

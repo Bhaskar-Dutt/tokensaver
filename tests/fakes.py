@@ -16,6 +16,9 @@ from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from starlette.requests import ClientDisconnect
 
 from tokensaver.accounting.store import DailyUsage, UsageRow
+from tokensaver.cache import ResponseCache
+from tokensaver.classifier.live_data import Classifier, LiveDecision
+from tokensaver.embeddings import SharedEncoder
 from tokensaver.gateway.app import create_app
 from tokensaver.gateway.health import HealthCheck
 from tokensaver.gateway.services import Services, utc_now
@@ -54,6 +57,8 @@ def make_settings(**overrides: Any) -> Settings:
         "price_profile": "claude-list-2026-12",
         "prices_file": PRICES_FILE,
         "usage_write_timeout_s": 2.0,
+        # Never load the real embedding model in a test, whatever the shell exports.
+        "embedding_model": None,
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)
@@ -394,6 +399,20 @@ class HangingPromptCacheStore(InMemoryPromptCacheStore):
 # --- A gateway wired with fakes ----------------------------------------------------------
 
 
+class FixedClassifier:
+    """Every request gets the same live-data decision (static by default)."""
+
+    def __init__(self, decision: LiveDecision | None = None) -> None:
+        self.decision = decision or LiveDecision(
+            live=False, score=0.0, reason="classified"
+        )
+        self.requests: list[ChatCompletionRequest] = []
+
+    async def decide(self, request: ChatCompletionRequest) -> LiveDecision:
+        self.requests.append(request)
+        return self.decision
+
+
 @dataclass
 class Gateway:
     app: FastAPI
@@ -420,6 +439,10 @@ async def running_gateway(
     usage: InMemoryUsageStore | None = None,
     clock: Callable[[], datetime] | None = None,
     prompt_cache: PromptCacheStore | None = None,
+    encoder: SharedEncoder | None = None,
+    live_data: Classifier | None = None,
+    response_cache: ResponseCache | None = None,
+    build_classifier: bool = False,
 ) -> AsyncIterator[Gateway]:
     """The app wired with fakes only (never the developer's database or Redis), lifespan
     started, and an in-process client. The prompt cache runs on `clock` too."""
@@ -440,6 +463,11 @@ async def running_gateway(
         usage_store=usage,
         clock=clock,
         prompt_cache_store=cache,
+        encoder=encoder,
+        # A fixed static decision unless the test passes a classifier, or asks the lifespan to
+        # build the real one from `settings` (and `encoder`) with `build_classifier`.
+        live_data=None if build_classifier else (live_data or FixedClassifier()),
+        response_cache=response_cache,
     )
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)

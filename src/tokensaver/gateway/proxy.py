@@ -4,6 +4,10 @@ Every request that passes authentication is recorded once in the request log, wi
 same fields whether it streamed or not (see `tokensaver.accounting.recorder`). The prompt is
 sent as a stable prefix followed by the variable part, and the projected Claude prompt cache
 decides whether that prefix is read or written (see `tokensaver.prompting`).
+
+Before anything else the request is classified live or static (`tokensaver.classifier`). Only a
+static, non-streaming request may be answered from, or stored in, the response cache; the
+`CacheGate` refuses live ones, so no response cache can ever serve one customer's own data.
 """
 
 import asyncio
@@ -59,6 +63,7 @@ async def chat_completions(
     settings = services.settings
     # One deadline for everything this request asks of the provider, prefix count included.
     deadline = asyncio.get_running_loop().time() + settings.request_timeout_s
+    decision = await services.decide(body)
     # No context block yet: the OKF context block arrives in add-grounded-answers.
     layout = build_layout(prepare(body, settings))
     upstream = layout.request
@@ -72,7 +77,17 @@ async def chat_completions(
         started_at=context.started_at,
         started_monotonic=context.started_monotonic,
         status="ok",
+        live_data=decision.live,
+        live_score=decision.score,
+        live_reason=decision.reason,
     )
+    if not upstream.stream:
+        cached = await services.response_cache.lookup(upstream, decision)
+        if cached is not None:
+            # No prompt-cache projection and no provider call: Claude is never asked.
+            return await answer(
+                services, request, replace(base, route="cache"), upstream, cached
+            )
     try:
         projection = await services.prompt_cache.project(
             request_id=context.request_id,
@@ -99,6 +114,18 @@ async def chat_completions(
         await services.record(failed(base, exc))
         raise
     await projection.response_started()
+    await services.response_cache.store(upstream, completion, decision)
+    return await answer(services, request, base, upstream, completion)
+
+
+async def answer(
+    services: Services,
+    request: Request,
+    base: UsageRecord,
+    upstream: ChatCompletionRequest,
+    completion: ChatCompletion,
+) -> JSONResponse:
+    """Record a non-streaming answer (with its usage, or an estimate) and send it."""
     request.state.usage = completion.usage
     if completion.usage is not None:
         await services.record(with_usage(base, completion.usage))

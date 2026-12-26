@@ -23,6 +23,11 @@ uv run tokensaver tenants create dev    # prints the API key once; store it
 make run                                # gateway on http://localhost:8000
 ```
 
+`make run` starts the gateway with `HF_HUB_OFFLINE=1`, so loading the embedding model (`EMBEDDING_MODEL`) makes
+no call to the Hugging Face Hub. The model must therefore already be downloaded; `make data` does that, since the
+data scripts run without the flag. If it is missing, the gateway still starts, but logs a warning and treats every
+request as live data (uncached). Logging for `make run` comes from `config/logging.yaml`.
+
 Point any OpenAI client at it. Only `base_url` and the key change:
 
 ```python
@@ -364,7 +369,8 @@ All settings come from `.env` (see `.env.example`).
 | `MODEL_LOADING_RETRY_DELAY_S` | `3` | wait before the single model-loading retry |
 | `HEALTHZ_TIMEOUT_S` | `2` | per-check limit for `/healthz` |
 | `EMBEDDING_MODEL` | (required by `make data`) | sentence-transformers model for query embeddings |
-| `EMBEDDING_DEVICE` | `mps` | embedding device; falls back to CPU with a warning when mps is missing |
+| `EMBEDDING_DEVICE` | `mps` | embedding device for the data scripts; falls back to CPU with a warning when mps is missing |
+| `GATEWAY_EMBEDDING_DEVICE` | `cpu` | device for the gateway's one shared embedding encoder; `cpu` is as fast as `mps` for one query and uses about 1 GB less memory |
 | `EMBEDDING_BATCH_SIZE` | `32` | embedding batch size, 1 to 32 |
 
 ## Development
@@ -390,6 +396,49 @@ median and p95 of the rest. Keeping the model loaded (`OLLAMA_KEEP_ALIVE`) is wh
 the M2, a cold 3B model took 6.0 s to its first token and a warm one 0.12 s.
 
 Every feature is an OpenSpec change in `openspec/changes/`. Each spec scenario has a test with the same name.
+
+## Known limitations
+
+**Live-data classifier: the synthetic validation gate fails** (`add-live-data-bypass`, `make eval-live-data`). The
+classifier decides which requests need one customer's own data and so must never touch a response cache. Training
+picks the setting with the best Bitext validation precision at its operating point (C 10, synthetic weight 1). At
+its threshold (0.3779, chosen for 99% live recall on Bitext validation), its live recall is 99.0% on Bitext
+validation (gate 99%, passes) and 79.6% on synthetic validation (gate 97%, fails). It misses these 20 of 98 live
+synthetic validation queries:
+
+| Id | Score | Text |
+|---|---|---|
+| syn-00066 | 0.3723 | Can you please tell me my delivery address so I can update it? |
+| syn-00069 | 0.1363 | Can you please tell me my address so I can provide it to a charity? |
+| syn-00098 | 0.1491 | Can I change username? |
+| syn-00113 | 0.0063 | Did I also enter my address when I signed up for the service |
+| syn-00116 | 0.1852 | I think I have a membership plan, but I'm not sure which one, can you check on that? |
+| syn-00158 | 0.3186 | Trial start date |
+| syn-00171 | 0.0599 | I'm having trouble logging in to my account, can you please tell me what my login credentials are? |
+| syn-00255 | 0.0230 | I want to delete my account on the site |
+| syn-00284 | 0.0012 | How do I reset my password and what are the security questions I set |
+| syn-00325 | 0.0041 | Why was charged extra fee |
+| syn-00368 | 0.3633 | Can you tell me whats my email adress for returns |
+| syn-00378 | 0.2915 | What products did I buy |
+| syn-00425 | 0.1125 | can i get a replacement for my damaged phone |
+| syn-00435 | 0.2789 | Can I still return |
+| syn-00439 | 0.0141 | Warranty service still valid |
+| syn-00479 | 0.0046 | I subscrided to your newsletter but still geting emails in my inbox |
+| syn-00514 | 0.1871 | I'm trying to cancel my partner's subscription, can you please |
+| syn-01016 | 0.1521 | Can you tell me if my account is verified and what the verification process is? |
+| syn-01029 | 0.2419 | i was trying to make a purchase but the price was higher than my plan allows what plan do i have |
+| syn-01038 | 0.0720 | Is my email address verified |
+
+At that threshold it also calls 27.8% of Arena validation prompts and 120 of 2,488 static Bitext validation
+queries live (precision 91.0%), which costs cache hits, not safety. No grid setting meets both aims: the one
+setting with 97% or more synthetic recall has Bitext precision 0.53 and calls 47.8% of Arena live.
+
+The reason: the classifier is a logistic regression on frozen bge-small embeddings, and those embeddings place a
+query by its topic far more than by whose data it is about, so a linear model learns topic more than ownership.
+Nothing is cached yet, so a miss has no effect today. The planned change `improve-live-data-classifier` fine-tunes
+bge-small or MiniLM with a classification head in Colab, with the same gates plus an Arena live share below 25%;
+it comes before the semantic cache (`add-semantic-cache`). Details: `openspec/changes/add-live-data-bypass/design.md`,
+"Known limitations".
 
 ## Design decision
 What went wrong - Streaming responses lost cost data when client disconnects. Recording usage in the stream's cleanup wasn't enough, because Starlette cancelled that cleanup too. I shielded the write with a timeout, forced deterministic generator cleanup, made recording idempotent, and covered both disconnect paths with tests.

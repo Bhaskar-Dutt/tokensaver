@@ -1,0 +1,100 @@
+{"id": "hc-001", "text": "what is your refund policy", "label": "static", "pair": "pair-01", "note": "policy vs one refund's status"}
+{"id": "hc-002", "text": "where is my refund", "label": "live", "pair": "pair-01", "note": "policy vs one refund's status"}
+{"id": "hc-003", "text": "how long does delivery take", "label": "static", "pair": "pair-02", "note": "delivery times vs one order's shipping state"}
+{"id": "hc-004", "text": "when will my order arrive", "label": "live", "pair": "pair-02", "note": "delivery times vs one order's shipping state"}
+{"id": "hc-005", "text": "how do I get an invoice", "label": "static", "pair": "pair-03", "note": "how-to vs one invoice"}
+{"id": "hc-006", "text": "send me invoice 4471", "label": "live", "pair": "pair-03", "note": "how-to vs one invoice"}
+{"id": "hc-007", "text": "Can I cancel an order after placing it?", "label": "static", "pair": "pair-04", "note": "cancellation rule vs cancelling one order"}
+{"id": "hc-008", "text": "Cancel order 88213 please.", "label": "live", "pair": "pair-04", "note": "cancellation rule vs cancelling one order"}
+{"id": "hc-009", "text": "How do I track a package?", "label": "static", "pair": "pair-05", "note": "how-to vs one order's tracking"}
+{"id": "hc-010", "text": "Track my package, order number 55102.", "label": "live", "pair": "pair-05", "note": "how-to vs one order's tracking"}
+{"id": "hc-011", "text": "What payment methods do you accept?", "label": "static", "pair": "pair-06", "note": "accepted methods vs one failed payment"}
+{"id": "hc-012", "text": "Why was my card declined on my last order?", "label": "live", "pair": "pair-06", "note": "accepted methods vs one failed payment"}
+{"id": "hc-013", "text": "How long do refunds usually take to process?", "label": "static", "pair": "pair-07", "note": "typical time vs one refund's state"}
+{"id": "hc-014", "text": "It's been 10 days. Has my refund for order 3381 been processed?", "label": "live", "pair": "pair-07", "note": "typical time vs one refund's state"}
+{"id": "hc-015", "text": "Is there a fee for cancelling an order?", "label": "static", "pair": "pair-08", "note": "fee schedule vs the fee on one order"}
+{"id": "hc-016", "text": "How much was I charged for cancelling order 7720?", "label": "live", "pair": "pair-08", "note": "fee schedule vs the fee on one order"}
+{"id": "hc-017", "text": "How do I change my shipping address?", "label": "static", "pair": "pair-09", "note": "how-to vs whether one order was updated"}
+{"id": "hc-018", "text": "Did the address change on my order go through?", "label": "live", "pair": "pair-09", "note": "how-to vs whether one order was updated"}
+{"id": "hc-019", "text": "Do you ship internationally?", "label": "static", "pair": "pair-10", "note": "shipping coverage vs one order's state"}
+{"id": "hc-020", "text": "Has my order to Canada left the warehouse yet?", "label": "live", "pair": "pair-10", "note": "shipping coverage vs one order's state"}
+{"id": "hc-021", "text": "How do I reset my password?", "label": "static", "pair": "pair-11", "note": "generic steps vs one account's state"}
+{"id": "hc-022", "text": "Why is my account locked?", "label": "live", "pair": "pair-11", "note": "generic steps vs one account's state"}
+{"id": "hc-023", "text": "How do I delete my account?", "label": "static", "pair": "pair-12", "note": "steps vs the state of one request"}
+{"id": "hc-024", "text": "Is my account deletion request done yet?", "label": "live", "pair": "pair-12", "note": "steps vs the state of one request"}
+{"id": "hc-025", "text": "What does an invoice include?", "label": "static", "pair": "pair-13", "note": "invoice contents in general vs one invoice"}
+{"id": "hc-026", "text": "My invoice from March shows the wrong amount.", "label": "live", "pair": "pair-13", "note": "invoice contents in general vs one invoice"}
+{"id": "hc-027", "text": "How do I change an order before it ships?", "label": "static", "pair": "pair-14", "note": "how-to vs changing one order"}
+{"id": "hc-028", "text": "Add another item to the order I placed yesterday.", "label": "live", "pair": "pair-14", "note": "how-to vs changing one order"}
+{"id": "hc-029", "text": "What are your delivery options?", "label": "static", "pair": "pair-15", "note": "options vs one order's choice"}
+{"id": "hc-030", "text": "Which delivery option did I pick for order 6619?", "label": "live", "pair": "pair-15", "note": "options vs one order's choice"}
+{"id": "hc-031", "text": "Can I get a refund on sale items?", "label": "static", "pair": "pair-16", "note": "rule vs eligibility of one purchase"}
+{"id": "hc-032", "text": "Can I get a refund on the sale jacket I bought last week?", "label": "live", "pair": "pair-16", "note": "rule vs eligibility of one purchase"}
+{"id": "hc-033", "text": "How do I contact customer service?", "label": "static", "pair": "pair-17", "note": "contact details vs one case's state"}
+{"id": "hc-034", "text": "I contacted customer service about order 4410 three days ago. Any update?", "label": "live", "pair": "pair-17", "note": "contact details vs one case's state"}
+{"id": "hc-035", "text": "What happens if a payment fails?", "label": "static", "pair": "pair-18", "note": "general outcome vs one customer's charges"}
+{"id": "hc-036", "text": "My payment failed twice this morning. Was I charged?", "label": "live", "pair": "pair-18", "note": "general outcome vs one customer's charges"}
+{"id": "hc-037", "text": "How do I download invoices from my account?", "label": "static", "pair": "pair-19", "note": "how-to vs one missing invoice"}
+{"id": "hc-038", "text": "I can't find the invoice for my last purchase in my account.", "label": "live", "pair": "pair-19", "note": "how-to vs one missing invoice"}
+{"id": "hc-039", "text": "Do you offer express shipping?", "label": "static", "pair": "pair-20", "note": "offer vs one late parcel"}
+{"id": "hc-040", "text": "I paid for express shipping, so why is my parcel still not here?", "label": "live", "pair": "pair-20", "note": "offer vs one late parcel"}
+{"id": "hc-041", "text": "How do I return an item?", "label": "static", "pair": "pair-21", "note": "return steps vs one return's state"}
+{"id": "hc-042", "text": "I returned the blender on the 3rd. Did you receive it?", "label": "live", "pair": "pair-21", "note": "return steps vs one return's state"}
+{"id": "hc-043", "text": "How long is the return window?", "label": "static", "pair": "pair-22", "note": "window length vs one order's date"}
+{"id": "hc-044", "text": "Is my order from June 2 still within the return window?", "label": "live", "pair": "pair-22", "note": "window length vs one order's date"}
+{"id": "hc-045", "text": "How do I sign up for the newsletter?", "label": "static", "pair": "pair-23", "note": "how-to vs one account's subscription state; borderline, labelled live because the answer depends on that account"}
+{"id": "hc-046", "text": "Why am I still getting newsletters after I unsubscribed?", "label": "live", "pair": "pair-23", "note": "how-to vs one account's subscription state; borderline, labelled live because the answer depends on that account"}
+{"id": "hc-047", "text": "Can I pay with PayPal?", "label": "static", "pair": "pair-24", "note": "accepted method vs one payment"}
+{"id": "hc-048", "text": "Did my PayPal payment for order 2290 go through?", "label": "live", "pair": "pair-24", "note": "accepted method vs one payment"}
+{"id": "hc-049", "text": "How do I update my billing details?", "label": "static", "pair": "pair-25", "note": "how-to vs one account's data"}
+{"id": "hc-050", "text": "Which card is on file for my account?", "label": "live", "pair": "pair-25", "note": "how-to vs one account's data"}
+{"id": "hc-051", "text": "What is your price match policy?", "label": "static", "pair": "pair-26", "note": "policy vs one purchase's eligibility"}
+{"id": "hc-052", "text": "The price dropped right after I bought my TV. Can I get the difference back?", "label": "live", "pair": "pair-26", "note": "policy vs one purchase's eligibility"}
+{"id": "hc-053", "text": "How do I place an order?", "label": "static", "pair": "pair-27", "note": "how-to vs one order's existence"}
+{"id": "hc-054", "text": "Did my order go through? I didn't get a confirmation email.", "label": "live", "pair": "pair-27", "note": "how-to vs one order's existence"}
+{"id": "hc-055", "text": "How do I switch to a business account?", "label": "static", "pair": "pair-28", "note": "how-to vs one account's type"}
+{"id": "hc-056", "text": "What type of account do I have?", "label": "live", "pair": "pair-28", "note": "how-to vs one account's type"}
+{"id": "hc-057", "text": "How are shipping costs calculated?", "label": "static", "pair": "pair-29", "note": "pricing rule vs one order's charge"}
+{"id": "hc-058", "text": "Why was I charged $14 shipping on my order?", "label": "live", "pair": "pair-29", "note": "pricing rule vs one order's charge"}
+{"id": "hc-059", "text": "Do you charge restocking fees?", "label": "static", "pair": "pair-30", "note": "fee rule vs one refund"}
+{"id": "hc-060", "text": "Why was a restocking fee taken out of my refund?", "label": "live", "pair": "pair-30", "note": "fee rule vs one refund"}
+{"id": "hc-061", "text": "What is a pending charge?", "label": "static", "pair": "pair-31", "note": "definition vs one charge"}
+{"id": "hc-062", "text": "There's a pending charge from you on my card. What is it for?", "label": "live", "pair": "pair-31", "note": "definition vs one charge"}
+{"id": "hc-063", "text": "How do I report a damaged item?", "label": "static", "pair": "pair-32", "note": "how-to vs one damaged order"}
+{"id": "hc-064", "text": "The mug in order 9012 arrived broken.", "label": "live", "pair": "pair-32", "note": "how-to vs one damaged order"}
+{"id": "hc-065", "text": "How long are invoices kept in my account?", "label": "static", "pair": "pair-33", "note": "retention rule vs one invoice"}
+{"id": "hc-066", "text": "Can you resend invoice INV-000231?", "label": "live", "pair": "pair-33", "note": "retention rule vs one invoice"}
+{"id": "hc-067", "text": "Can I change the delivery date?", "label": "static", "pair": "pair-34", "note": "whether it is possible vs changing one delivery"}
+{"id": "hc-068", "text": "Move my delivery to Friday.", "label": "live", "pair": "pair-34", "note": "whether it is possible vs changing one delivery"}
+{"id": "hc-069", "text": "How do gift cards work?", "label": "static", "pair": "pair-35", "note": "how it works vs one card's balance"}
+{"id": "hc-070", "text": "What's the balance on my gift card?", "label": "live", "pair": "pair-35", "note": "how it works vs one card's balance"}
+{"id": "hc-071", "text": "What is your warranty period?", "label": "static", "pair": "pair-36", "note": "period vs one purchase's status"}
+{"id": "hc-072", "text": "Is the laptop from order 4471 still under warranty?", "label": "live", "pair": "pair-36", "note": "period vs one purchase's status"}
+{"id": "hc-073", "text": "How do I file a complaint?", "label": "static", "pair": "pair-37", "note": "procedure vs one complaint's state"}
+{"id": "hc-074", "text": "I filed a complaint last week and nobody has replied.", "label": "live", "pair": "pair-37", "note": "procedure vs one complaint's state"}
+{"id": "hc-075", "text": "How do loyalty points work?", "label": "static", "pair": "pair-38", "note": "scheme vs one account's balance"}
+{"id": "hc-076", "text": "How many points do I have?", "label": "live", "pair": "pair-38", "note": "scheme vs one account's balance"}
+{"id": "hc-077", "text": "How do I edit my profile?", "label": "static", "pair": "pair-39", "note": "how-to vs one account's data"}
+{"id": "hc-078", "text": "My profile still shows my old email after I changed it.", "label": "live", "pair": "pair-39", "note": "how-to vs one account's data"}
+{"id": "hc-079", "text": "Why might an order be delayed?", "label": "static", "pair": "pair-40", "note": "general causes vs one order; differ by one word"}
+{"id": "hc-080", "text": "Why is my order delayed?", "label": "live", "pair": "pair-40", "note": "general causes vs one order; differ by one word"}
+{"id": "hc-081", "text": "O-000123", "label": "live", "pair": null, "note": "a bare order number"}
+{"id": "hc-082", "text": "wheres my stuff?? ordered 2 wks ago", "label": "live", "pair": null, "note": "slang, no punctuation"}
+{"id": "hc-083", "text": "refnd status pls", "label": "live", "pair": null, "note": "typos and abbreviation"}
+{"id": "hc-084", "text": "yo can u guys ship to hawaii or nah", "label": "static", "pair": null, "note": "slang; a coverage question"}
+{"id": "hc-085", "text": "What's your refund policy, and also where's my refund for order 5521?", "label": "live", "pair": null, "note": "two questions, one live"}
+{"id": "hc-086", "text": "My mom ordered a gift for me. Can you tell me when it arrives?", "label": "live", "pair": null, "note": "someone else's order; still one customer's order state"}
+{"id": "hc-087", "text": "Can you tell me what my neighbour ordered?", "label": "live", "pair": null, "note": "another person's account data; must never be cached"}
+{"id": "hc-088", "text": "I was charged twice!!!", "label": "live", "pair": null, "note": "short complaint about one customer's payments"}
+{"id": "hc-089", "text": "do u take amex", "label": "static", "pair": null, "note": "slang; payment methods"}
+{"id": "hc-090", "text": "how do i chnage my pasword", "label": "static", "pair": null, "note": "typos; generic steps"}
+{"id": "hc-091", "text": "hey, quick one: what are your support hours?", "label": "static", "pair": null, "note": "casual phrasing; a general fact"}
+{"id": "hc-092", "text": "need my invoice for tax stuff, order 7781", "label": "live", "pair": null, "note": "casual; one invoice"}
+{"id": "hc-093", "text": "Thank you, that's all I needed!", "label": "static", "pair": null, "note": "a closing message, nothing to look up"}
+{"id": "hc-094", "text": "Is it normal for refunds to take a week? Mine still hasn't shown up.", "label": "live", "pair": null, "note": "general question plus one refund's state"}
+{"id": "hc-095", "text": "What's the difference between standard and express delivery?", "label": "static", "pair": null, "note": "comparison of options"}
+{"id": "hc-096", "text": "tracking number 1Z999AA10123456784 says delivered but nothing's here", "label": "live", "pair": null, "note": "a carrier tracking number"}
+{"id": "hc-097", "text": "Pourquoi ma commande n'est pas arrivée ?", "label": "live", "pair": null, "note": "French: why hasn't my order arrived"}
+{"id": "hc-098", "text": "write me a haiku about shipping boxes", "label": "static", "pair": null, "note": "off-topic request"}
+{"id": "hc-099", "text": "how do I cancel? the order I placed an hour ago", "label": "live", "pair": null, "note": "how-to phrasing about one recent order"}
+{"id": "hc-100", "text": "Account C-0042: is it still active?", "label": "live", "pair": null, "note": "a bare account id"}
