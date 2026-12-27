@@ -5,6 +5,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import (
+    CHAR,
     BigInteger,
     Boolean,
     CheckConstraint,
@@ -29,7 +30,9 @@ COST_TYPE = Numeric(20, 12)
 class RequestLogRow(Base):
     __tablename__ = "request_log"
     __table_args__ = (
-        CheckConstraint("route IN ('large', 'small', 'cache')", name="route_known"),
+        CheckConstraint(
+            "route IN ('large', 'small', 'cache', 'fixed')", name="route_known"
+        ),
         CheckConstraint(
             "status IN ('ok', 'error', 'cancelled', 'refused')", name="status_known"
         ),
@@ -45,6 +48,23 @@ class RequestLogRow(Base):
         CheckConstraint(
             "cached_input_tokens + cache_write_input_tokens <= input_tokens",
             name="cache_within_input",
+        ),
+        # A fixed answer or refusal never called a provider: no tokens, no cost (migration 0007).
+        CheckConstraint(
+            "route <> 'fixed' OR (projected_cost_usd = 0 AND input_tokens = 0 "
+            "AND output_tokens = 0 AND cached_input_tokens = 0 "
+            "AND cache_write_input_tokens = 0)",
+            name="fixed_costs_zero",
+        ),
+        CheckConstraint(
+            "account_outcome IS NULL OR account_outcome IN "
+            "('answered', 'signed_out', 'sign_in', 'not_found', 'no_records', 'unavailable')",
+            name="account_outcome_known",
+        ),
+        CheckConstraint(
+            "account_selection IS NULL OR account_selection IN "
+            "('named_ids', 'keywords', 'fallback')",
+            name="account_selection_known",
         ),
         Index("ix_request_log_tenant_created", "tenant_id", "created_at"),
     )
@@ -79,3 +99,11 @@ class RequestLogRow(Base):
     live_score: Mapped[float | None] = mapped_column(Double)
     # Why: `classified`, the rule that fired, or the fail-safe cause. Never the text or a matched identifier.
     live_reason: Mapped[str | None] = mapped_column(Text)
+    # Live account context (add-live-account-context, migration 0007); all empty for static
+    # requests and for rows written before 0007. Never a customer id or any account data.
+    account_outcome: Mapped[str | None] = mapped_column(Text)
+    # The record kinds sent, in the order orders,refunds,invoices, and the rule that chose them.
+    account_sections: Mapped[str | None] = mapped_column(Text)
+    account_selection: Mapped[str | None] = mapped_column(Text)
+    # HMAC-SHA256 of "<tenant id>:<customer id>" under CUSTOMER_ID_HASH_SALT.
+    customer_hash: Mapped[str | None] = mapped_column(CHAR(64))

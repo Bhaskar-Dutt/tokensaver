@@ -1,12 +1,13 @@
 """Test doubles: a scripted provider, an in-memory tenant store, and OpenAI payload builders."""
 
 import asyncio
+import base64
 import contextlib
 import json
 from collections.abc import AsyncIterator, Callable, Mapping, MutableMapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -15,27 +16,28 @@ from fastapi import FastAPI
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from starlette.requests import ClientDisconnect
 
-from tokensaver.accounting.store import DailyUsage, UsageRow
+from tokensaver.accounting.store import UsageRow
+from tokensaver.accounts import AccountService
 from tokensaver.cache import ResponseCache
 from tokensaver.classifier.live_data import Classifier, LiveDecision
 from tokensaver.embeddings import SharedEncoder
+from tokensaver.evals.memory import (
+    InMemoryPromptCacheStore,
+    InMemoryTenantStore,
+    InMemoryUsageStore,
+)
 from tokensaver.gateway.app import create_app
 from tokensaver.gateway.health import HealthCheck
 from tokensaver.gateway.services import Services, utc_now
+from tokensaver.identity.headers import customer_hash, sign
+from tokensaver.identity.secrets import SecretCipher, fingerprint, generate_secret
 from tokensaver.prompting import PromptCacheStore
 from tokensaver.providers import ChatCompletionRequest, Provider
 from tokensaver.settings import Settings
-from tokensaver.tenants import (
-    Tenant,
-    TenantExistsError,
-    TenantNotFoundError,
-    TenantRevokedError,
-    generate_key,
-    hash_key,
-)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PRICES_FILE = REPO_ROOT / "config" / "prices.yaml"
+RECORDS_FILE = REPO_ROOT / "config" / "live_account_records.yaml"
 STALL_S = 3600.0  # "never answers": long enough that only a timeout ends it
 STREAM_USAGE = {"prompt_tokens": 7, "completion_tokens": 2, "total_tokens": 9}
 CHAT_USAGE = {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}
@@ -56,6 +58,7 @@ def make_settings(**overrides: Any) -> Settings:
         "healthz_timeout_s": 1.0,
         "price_profile": "claude-list-2026-12",
         "prices_file": PRICES_FILE,
+        "live_account_records_file": RECORDS_FILE,
         "usage_write_timeout_s": 2.0,
         # Never load the real embedding model in a test, whatever the shell exports.
         "embedding_model": None,
@@ -249,67 +252,7 @@ class PaidFakeProvider(FakeProvider):
 # --- Tenants -----------------------------------------------------------------------------
 
 
-class InMemoryTenantStore:
-    """TenantStore kept in a dict: name -> (id, key_hash, revoked)."""
-
-    def __init__(self) -> None:
-        self._rows: dict[str, tuple[int, str, bool]] = {}
-
-    async def get_active(self, key_hash: str) -> Tenant | None:
-        for name, (tid, digest, revoked) in self._rows.items():
-            if digest == key_hash and not revoked:
-                return Tenant(id=tid, name=name)
-        return None
-
-    async def create(self, name: str) -> tuple[Tenant, str]:
-        if name in self._rows:
-            raise TenantExistsError(f"tenant already exists: {name}")
-        key = generate_key()
-        tid = len(self._rows) + 1
-        self._rows[name] = (tid, hash_key(key), False)
-        return Tenant(id=tid, name=name), key
-
-    async def revoke(self, name: str) -> None:
-        if name not in self._rows:
-            raise TenantNotFoundError(f"no such tenant: {name}")
-        tid, digest, _ = self._rows[name]
-        self._rows[name] = (tid, digest, True)
-
-    async def rotate(
-        self, name: str, *, reactivate: bool = False
-    ) -> tuple[Tenant, str, bool]:
-        if name not in self._rows:
-            raise TenantNotFoundError(f"no such tenant: {name}")
-        tid, _, revoked = self._rows[name]
-        if revoked and not reactivate:
-            raise TenantRevokedError(
-                f"tenant {name} is revoked; pass --reactivate to rotate its key and "
-                "make it active again"
-            )
-        key = generate_key()
-        self._rows[name] = (tid, hash_key(key), False)
-        return Tenant(id=tid, name=name), key, revoked
-
-
 # --- Request log -------------------------------------------------------------------------
-
-
-class InMemoryUsageStore:
-    """UsageStore in a list. Keeps the first row per request id, like the database."""
-
-    def __init__(self) -> None:
-        self.rows: list[UsageRow] = []
-        self.insert_calls = 0
-
-    async def insert(self, row: UsageRow) -> bool:
-        self.insert_calls += 1
-        if any(r.request_id == row.request_id for r in self.rows):
-            return False
-        self.rows.append(row)
-        return True
-
-    async def daily(self, tenant_id: int, start: date, end: date) -> list[DailyUsage]:
-        raise NotImplementedError("usage reports are tested against PostgreSQL")
 
 
 class FailingUsageStore(InMemoryUsageStore):
@@ -343,39 +286,6 @@ class FakeClock:
 
     def advance(self, seconds: float) -> None:
         self.now += timedelta(seconds=seconds)
-
-
-class InMemoryPromptCacheStore:
-    """PromptCacheStore in dicts, with the Redis store's semantics, on an injectable clock."""
-
-    def __init__(self, clock: Callable[[], datetime] = utc_now) -> None:
-        self._clock = clock
-        self.entries: dict[str, int] = {}  # key -> expiry, epoch milliseconds
-        self.counts: dict[str, int] = {}
-
-    def _now_ms(self) -> int:
-        return int(self._clock().timestamp() * 1000)
-
-    def _live(self, key: str) -> bool:
-        expires = self.entries.get(key)
-        return expires is not None and expires > self._now_ms()
-
-    async def lookup(self, key: str, ttl_ms: int) -> bool:
-        if self._live(key):
-            self.entries[key] = self._now_ms() + ttl_ms
-            return True
-        self.entries.pop(key, None)
-        return False
-
-    async def mark(self, key: str, ttl_ms: int) -> None:
-        if not self._live(key):
-            self.entries[key] = self._now_ms() + ttl_ms
-
-    async def get_count(self, key: str) -> int | None:
-        return self.counts.get(key)
-
-    async def set_count(self, key: str, tokens: int) -> None:
-        self.counts[key] = tokens
 
 
 class HangingPromptCacheStore(InMemoryPromptCacheStore):
@@ -443,6 +353,7 @@ async def running_gateway(
     live_data: Classifier | None = None,
     response_cache: ResponseCache | None = None,
     build_classifier: bool = False,
+    account_service: AccountService | None = None,
 ) -> AsyncIterator[Gateway]:
     """The app wired with fakes only (never the developer's database or Redis), lifespan
     started, and an in-process client. The prompt cache runs on `clock` too."""
@@ -468,6 +379,7 @@ async def running_gateway(
         # build the real one from `settings` (and `encoder`) with `build_classifier`.
         live_data=None if build_classifier else (live_data or FixedClassifier()),
         response_cache=response_cache,
+        account_service=account_service,
     )
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
@@ -475,6 +387,53 @@ async def running_gateway(
             transport=transport, base_url="http://gw"
         ) as client:
             yield Gateway(app, client, provider, tenants, usage, key, cache)
+
+
+# --- Signed customers (add-live-account-context) -------------------------------------------
+
+SIGNING_KEY = bytes(range(32))
+SIGNING_KEY_TEXT = base64.urlsafe_b64encode(SIGNING_KEY).decode()
+HASH_SALT = "a-test-salt-that-is-32-chars-long"
+SIGNED_AT = 1_798_000_000  # the FakeClock of signing tests starts here
+
+
+def signing_settings(**overrides: Any) -> Settings:
+    """Test settings with customer signing enabled and both secrets set."""
+    values: dict[str, Any] = {
+        "customer_signing_enabled": True,
+        "customer_signing_key_encryption_key": SIGNING_KEY_TEXT,
+        "customer_id_hash_salt": HASH_SALT,
+    }
+    values.update(overrides)
+    return make_settings(**values)
+
+
+def signing_clock() -> FakeClock:
+    return FakeClock(datetime.fromtimestamp(SIGNED_AT, tz=UTC))
+
+
+async def give_signing_secret(gw: "Gateway", name: str = "acme") -> bytes:
+    """Store a new signing secret for tenant `name`, as the CLI would, and return it."""
+    secret = generate_secret()
+    cipher = SecretCipher(SIGNING_KEY)
+    await gw.tenants.create_signing_secret(
+        name, lambda tid: cipher.encrypt(tid, secret), fingerprint(secret)
+    )
+    return secret
+
+
+def customer_headers(
+    secret: bytes, customer_id: str, timestamp: int = SIGNED_AT
+) -> dict[str, str]:
+    return {
+        "X-Customer-Id": customer_id,
+        "X-Customer-Timestamp": str(timestamp),
+        "X-Customer-Signature": sign(secret, customer_id, timestamp),
+    }
+
+
+def expected_customer_hash(tenant_id: int, customer_id: str) -> str:
+    return customer_hash(HASH_SALT.encode(), tenant_id, customer_id)
 
 
 def get_services_of(app: FastAPI) -> Services:

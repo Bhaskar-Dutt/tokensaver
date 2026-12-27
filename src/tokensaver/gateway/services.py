@@ -9,6 +9,9 @@ from fastapi import Request
 from tokensaver.accounting.prices import PriceTable
 from tokensaver.accounting.recorder import UsageMetrics, UsageRecord, record_usage
 from tokensaver.accounting.store import UsageStore
+from tokensaver.accounts.context import AccountMetrics
+from tokensaver.accounts.models import AccountService
+from tokensaver.accounts.selection import RecordKeywords
 from tokensaver.cache import CacheGate
 from tokensaver.classifier.live_data import (
     Classifier,
@@ -18,6 +21,7 @@ from tokensaver.classifier.live_data import (
 )
 from tokensaver.embeddings import SharedEncoder
 from tokensaver.gateway.health import HealthCheck
+from tokensaver.identity.secrets import SecretCipher
 from tokensaver.prompting import PromptCacheMetrics, PromptCacheProjector
 from tokensaver.providers import ChatCompletionRequest, Provider
 from tokensaver.settings import Settings
@@ -39,12 +43,20 @@ class Services:
     prompt_cache: PromptCacheProjector
     live_data: Classifier
     response_cache: CacheGate
+    # Live account context (add-live-account-context): the account system and which records a
+    # question needs.
+    accounts: AccountService
+    record_keywords: RecordKeywords
     # The one embedding encoder of this process (CLAUDE.md); None without EMBEDDING_MODEL.
     encoder: SharedEncoder | None = None
     live_data_metrics: LiveDataMetrics = field(default_factory=LiveDataMetrics)
     metrics: UsageMetrics = field(default_factory=UsageMetrics)
     prompt_cache_metrics: PromptCacheMetrics = field(default_factory=PromptCacheMetrics)
+    account_metrics: AccountMetrics = field(default_factory=AccountMetrics)
     clock: Callable[[], datetime] = utc_now
+    # Signed customer identity (add-live-account-context); both None while signing is disabled.
+    signing_cipher: SecretCipher | None = None
+    customer_hash_salt: bytes | None = None
 
     async def decide(self, request: ChatCompletionRequest) -> LiveDecision:
         """The live-data decision. Never raises: a failing classifier means live."""

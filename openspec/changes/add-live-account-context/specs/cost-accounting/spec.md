@@ -19,8 +19,8 @@ projected cost of exactly 0. Its model column names `LARGE_MODEL`, the model the
 - **THEN** its one row has route `fixed`, status `refused`, error type `invalid_customer_signature`, all token counts 0 and projected cost 0
 
 ### Requirement: Account outcome and customer hash in the log row
-Each request-log row SHALL hold `account_outcome`: `answered`, `signed_out`, `sign_in`, `not_found` or `unavailable`
-for a live request, and empty for a static or rejected request. It MUST also hold `customer_hash` when the request
+Each request-log row SHALL hold `account_outcome`: `answered`, `signed_out`, `sign_in`, `not_found`, `no_records` or
+`unavailable` for a live request, and empty for a static or rejected request. It MUST also hold `customer_hash` when the request
 had a verified customer, else empty. Rows written before this change keep both empty.
 
 #### Scenario: A signed live answer logs its outcome and customer hash

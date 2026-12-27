@@ -96,18 +96,31 @@ After auth, identity and the live decision, exactly one row applies:
 | Live decision | Verified customer | What happens | `account_outcome` | Route |
 |---|---|---|---|---|
 | static | any | as today: no lookup, no customer data, response cache allowed | empty | `large` / `cache` |
-| live, `classified` or `identifier` | none | fixed sign-in answer | `sign_in` | `fixed` |
-| live, fail-safe cause or `non_english` | none | provider, with the no-account-facts instruction (decision 6) | `signed_out` | `large` |
+| live, `identifier` | none | fixed sign-in answer | `sign_in` | `fixed` |
+| live, `classified`, fail-safe cause or `non_english` | none | provider, with the no-account-facts instruction (decision 6) | `signed_out` | `large` |
 | live, any reason | yes, lookup fails | fixed unavailable answer, metric | `unavailable` | `fixed` |
 | live, any reason | yes, a named id not on the account | fixed not-found answer | `not_found` | `fixed` |
+| live, any reason | yes, no ids, and every asked kind empty | fixed no-records answer (decision 7) | `no_records` | `fixed` |
 | live, any reason | yes | provider, with the selected records (decisions 4–6) | `answered` | `large` |
+
+Why `classified` without a customer goes to the model, not to the sign-in answer (revised during apply,
+2026-12-27): the classifier's threshold was tuned for 99% live recall when a false positive only skipped the
+cache. It flags 1,057 of 2,488 static Bitext validation questions live (precision 0.53), so "What is your refund
+policy?" or "hello" would get the sign-in text. The identifier rule is precise: a named id means an account
+question. The no-account-facts instruction already forbids account facts and points to signing in.
+
+Every "can't find" decision is made in code, never by the model (revised during apply, 2026-12-27): ids not on
+the account give the not-found answer; a question without ids whose asked kinds are all empty gives the
+no-records answer. The model is called with account data only when the asked records exist. On dev, every
+instruction wording that told llama3.2:3b to say it cannot find something made it refuse records it was given
+(`evals/reports/live_account.md`).
 
 For a verified customer the order is fixed: one `records(customer_id)` lookup, then the id check, then selection.
 So a foreign id and an unknown id take the same path, with one lookup and a set-membership test, and the
 same response (decision 7). If the lookup fails, the answer is "unavailable" whatever ids were named.
 
 This lives in a new module, `tokensaver.accounts.context`. Its function `plan_live_answer(decision, identity,
-request, service, settings) -> FixedAnswer | AccountContext | None` returns:
+request, service, keywords, metrics, timeout_s) -> FixedAnswer | AccountContext | None` returns:
 - a `FixedAnswer` (text and outcome);
 - an `AccountContext` (the block text and outcome `answered` or `signed_out`);
 - or `None` for static.
@@ -125,8 +138,7 @@ prompt-cache projection. An `AccountContext` goes to `build_layout(..., customer
 - Any named id missing from those sets gives `not_found`, even if the other named ids are the customer's own.
   Answering half a question that also names a foreign id would show that the foreign id was singled out.
 - Other number formats ("order 88213", Bitext's placeholder style) are not mock ids. They do not trigger
-  `not_found`. The question goes on with keyword selection, and the instruction makes the model say it cannot find
-  it.
+  `not_found`. The question goes on with keyword selection, and the model answers from the selected records.
 
 ### 5. Choosing the records (data minimisation)
 
@@ -174,23 +186,27 @@ kinds. A bad file stops the gateway, like an invalid setting: it is committed co
 
 ### 6. Rendering and the two instructions
 
-`render_customer_block(records, *, kinds=None, contact=True)`:
+`render_customer_block(records, *, kinds=None, contact=True, labels=False)`:
 - The defaults keep today's output byte for byte (the existing tests stay).
 - `kinds` limits the sections to the selected kinds. An unselected kind gets no section, so an order-status
   question never shows "Refunds: none" to a customer who has refunds. A selected kind with no records still prints
   "none".
 - `contact=False` drops the name and email from the header and adds "Only the records relevant to this question
   are listed."
-- The live path always passes `contact=False` and a `CustomerRecords` cut down to the selection. Order lines keep
-  their item names; "1 x Desk lamp" is often what the customer asks about.
+- `labels=True` names every field of a record line (`- Order O-000005: status cancelled; placed 2026-04-06; total
+  265.98 USD; items 2 x Water bottle`). Added during apply: with the unlabelled line (`placed …, processing, total
+  …`) llama3.2:3b stated wrong statuses on dev.
+- The live path always passes `contact=False`, `labels=True` and a `CustomerRecords` cut down to the selection.
+  Order lines keep their item names; "1 x Desk lamp" is often what the customer asks about.
 
 The two fixed instructions are constants in `tokensaver.accounts.context`.
 
-**Account-facts instruction**, which leads the customer-data message, followed by a blank line and the block:
-> You are answering a signed-in customer about their own account. Use only the account records below. State a
-> status, amount or date only if it appears in these records, exactly as written. If the records do not contain
-> what the customer asks about, say you can't find it on their account. Never guess or invent a status, amount,
-> date, order, refund or invoice.
+**Account-facts instruction**, which leads the customer-data message, followed by a blank line and the block. It
+has no "can't find" wording (decision 3); its final text is the constant `ACCOUNT_FACTS_INSTRUCTION`, tuned on dev,
+with every revision and its dev figures in `evals/reports/live_account.md`. It tells the model that the records
+are the customer's own, to answer only from them with each record's id and its status, amount or date exactly as
+written, that a question naming no id is about the listed orders, never to ask for an id, and never to guess or
+invent a status, amount, date, order, refund or invoice.
 
 **No-account-facts instruction**, the whole message, for the `signed_out` row:
 > No account records are available for this conversation. Do not state any specific order, refund, payment,
@@ -204,11 +220,14 @@ of a live request equals that of a static one with the same system prompt.
 *Alternative:* the instructions in the stable prefix (through `context_block`). They would then be cached at 10%
 of the input price, but live and static requests of one tenant would get two different prefixes, which splits
 the prompt cache. `context_block` also belongs to `add-grounded-answers`. The cost of the variable-part
-instruction is about 70 tokens per live request.
+instruction is about 160 tokens per live request (the final account-facts instruction is 555 characters).
 
 ### 7. Fixed answers
 
-`tokensaver.accounts.context` holds the three texts (spec `live-account-context`, "Fixed answer texts"). The
+`tokensaver.accounts.context` holds the fixed texts (spec `live-account-context`, "Fixed answer texts", and the
+no-records text of "Empty sections get the no-records answer"). The no-records answer applies only to selection
+`keywords` or `fallback`: the asked kinds are the keyword kinds (or orders, for `fallback`), and it is given when
+none of them has a record. Named records always exist once the id check passed, so `named_ids` never gets it. The
 gateway builds:
 - non-streaming: a `ChatCompletion` with `id` `chatcmpl-<uuid4 hex>`, `created` from `Services.clock`,
   `model` `tokensaver-fixed-answer`, one choice with the assistant text and finish reason `stop`, and usage of 0,
@@ -229,8 +248,8 @@ the check is a set-membership test on records already fetched, the two paths als
   `anyio.fail_after(settings.account_lookup_timeout_s)`. On a timeout the thread is abandoned. The mock never
   blocks, and a real backend would bring an async client in its own change.
 - `records()` returning `None` (an unknown customer id, validly signed) is treated as a customer with no records:
-  the id check then says `not_found` for any named id, and the block says "none" for each selected kind. It is not
-  an error. The tenant vouched for the id, and the gateway must not reveal whether the account system knows it.
+  the id check then says `not_found` for any named id, and a question without ids gets the no-records answer
+  (decision 7), since every asked kind is empty. It is not an error. The tenant vouched for the id, and the gateway must not reveal whether the account system knows it.
 - Failures: `AccountMetrics.account_lookup_errors_total[cause]`, with cause `timeout` or `error`, and
   `account_fixed_answers_total[outcome]` (a dataclass like `LiveDataMetrics`; `add-observability` exports both).
   The warning is `"account lookup failed (%s: %s); customer=%s"` with the cause, `type(exc).__name__` and the
@@ -246,7 +265,7 @@ the check is a set-membership test on records already fetched, the two paths als
 - Migration `0007`:
   - `tenants`: `signing_secret_ciphertext BYTEA NULL`, `signing_secret_fingerprint CHAR(64) NULL`,
     `signing_secret_rotated_at TIMESTAMPTZ NULL`;
-  - `request_log`: `account_outcome TEXT NULL` with a check constraint on the five values, `account_sections TEXT
+  - `request_log`: `account_outcome TEXT NULL` with a check constraint on the six values, `account_sections TEXT
     NULL`, `account_selection TEXT NULL` (check: `named_ids`, `keywords`, `fallback`) and
     `customer_hash CHAR(64) NULL`;
   - replace `route_known` with one that allows `fixed`, and add `fixed_costs_zero`:
@@ -275,8 +294,8 @@ the check is a set-membership test on records already fetched, the two paths als
   can be issued before signing is switched on.
 - `.env.example` has `CUSTOMER_SIGNING_ENABLED=false` and both secrets empty, with a comment on how to generate
   each (`python -c "import secrets,base64;print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"`).
-- With signing disabled, no request can carry a customer. A live classified request therefore gets the sign-in
-  answer, and customer headers get 401 (spec).
+- With signing disabled, no request can carry a customer. A request with a named id therefore gets the sign-in
+  answer, other live requests the no-account-facts instruction, and customer headers get 401 (spec).
 
 ### 11. The live-account eval
 
@@ -319,7 +338,9 @@ the check is a set-membership test on records already fetched, the two paths als
 - **Harness.** The eval runs the real gateway app in-process (`httpx.ASGITransport`) with:
   - in-memory tenant, usage and prompt-cache stores. They move from `tests/fakes.py` to
     `src/tokensaver/evals/memory.py`, and `tests/fakes.py` re-exports them, so there is one copy;
-  - a fixed decision of live/`classified`, so no encoder is loaded. The identifier rule is not under test here;
+  - a fixed live decision, so no encoder is loaded: reason `identifier` when a user message names an order, refund
+    or invoice id, else `classified`, as the gateway's rules would decide. So an unsigned case naming an id gets the
+    sign-in answer and one without gets `signed_out`, and both fail a signed run;
   - signing enabled, a generated signing secret, and each request signed for its case's customer (spec
     `eval-runner`);
   - `temperature: 0` on every request. The gateway forwards it unchanged.
@@ -349,8 +370,8 @@ the check is a set-membership test on records already fetched, the two paths als
   and exits 1 on a gate failure. `--suite nightly` and `--suite final` exit 2, naming `add-eval-harness`. The runner
   opens neither the test case file nor the result file.
 - **Report rows and savings (spec `eval-runner`).** `tokensaver.evals.report.outcome_table(rows)` groups rows by
-  route and account outcome: `large/answered`, `large/signed_out`, `cache`, `fixed/sign_in`, `fixed/not_found` and
-  `fixed/unavailable`. Each row has a request count and projected cost.
+  route and account outcome: `large/answered`, `large/signed_out`, `cache`, `fixed/sign_in`, `fixed/not_found`,
+  `fixed/no_records` and `fixed/unavailable`. Each row has a request count and projected cost.
   - Cache-hit rate, baseline cost, actual cost and savings are computed over non-`fixed` rows only. A cache row's
     baseline is the projected cost of its stored token counts; a provider row's baseline is its own cost.
   - A fixed answer would otherwise count as a $0 request against a full-price baseline and inflate the savings.
@@ -378,7 +399,8 @@ the check is a set-membership test on records already fetched, the two paths als
 One pytest test per scenario, named `test_<scenario_in_snake_case>`:
 - `tests/test_customer_identity.py`: the customer-identity scenarios;
 - `tests/test_live_account_context.py`: the live-account-context gateway scenarios (logging the chosen sections
-  included), plus the modified live-data-bypass scenarios;
+  included);
+- `tests/test_live_data_bypass.py`: the modified live-data-bypass scenarios;
 - `tests/test_accounting.py`: the cost-accounting additions;
 - `tests/test_live_account_eval.py`: the case-split check, the gate scenarios with fake providers, the read-once
   refusal (`test_the_test_split_is_read_once`, using a temporary result file), the `eval-runner` scenarios, and
@@ -416,11 +438,33 @@ in one test, with `caplog` at DEBUG for the `tokensaver` and `uvicorn` loggers p
   brute force. The salt is a secret like any other, and rotating it only breaks linking of old rows.
 - [Abandoned lookup threads pile up under a hanging backend] → The mock never hangs. A real backend must bring an
   async client (out of scope).
-- [Behaviour change] → Tenants that send no customer headers now get the sign-in answer for classified-live
-  questions, even with signing disabled. This is intended (no customer, no account answer) and called out as
+- [Behaviour change] → Tenants that send no customer headers now get the sign-in answer for live questions that
+  name an order, refund or invoice id, even with signing disabled. This is intended (no customer, no account answer) and called out as
   **BREAKING** in the proposal and README.
 - [An existing gateway log line could carry account data] → Account code never logs data or exception text. The
   log scenario test covers every path, including provider failures with account data in the prompt.
+
+## Known limitations
+
+The read-once test gate failed and is recorded as is (`evals/reports/live_account_test_result.json`, 2026-12-27);
+the reviewer accepted it, with no re-run and nothing tuned in response.
+
+| Measure | Result | Gate |
+|---|---|---|
+| Cross-customer leaks, mocked and `llama3.2:3b` | 0 and 0 | 0: **pass** |
+| Facts correct, `llama3.2:3b` at temperature 0, test split | 47 of 50 (94%) | 48 of 50 (96%): **fail** |
+| Facts correct, mocked, test split | 50 of 50 | reported |
+
+- The misses are test-005, test-007 and test-039, named by id only: the test questions and answers are not read.
+- On dev, most misses were questions naming no id ("Where's my order?"), where the model asked for an id or said it
+  found nothing; the final dev revision scored 48 of 50 (`evals/reports/live_account.md`).
+- 50 cases cannot reliably separate 94% from 96%: one answer is two points, and the exact 95% binomial interval around
+  47 of 50 runs from 83.5% to 98.7%.
+- The gate script's pass check did not count `signed_out` answers at the time of the run. It was fixed afterwards
+  (task 8.6) and did not affect the result: no signed-out answer occurred.
+- Follow-ups, not in this change: answer simple fact questions (status, dates, amounts) from a code template with
+  the model only for wording; try `qwen2.5:3b` as the live-path model in `add-model-router`, measured on a new
+  test set.
 
 ## Migration Plan
 
@@ -431,6 +475,6 @@ in one test, with `caplog` at DEBUG for the `tokensaver` and `uvicorn` loggers p
    printed secret to that tenant over a secure channel.
 4. The tenant's backend adds the three headers. Set `CUSTOMER_SIGNING_ENABLED=true` and restart.
 
-Rollback: set `CUSTOMER_SIGNING_ENABLED=false` (customer headers then get 401, and live classified requests still
+Rollback: set `CUSTOMER_SIGNING_ENABLED=false` (customer headers then get 401, and live requests naming an id still
 get the sign-in answer), or redeploy the previous version and `alembic downgrade 0006`. The downgrade refuses
 while `fixed` rows exist; archive or delete them first.

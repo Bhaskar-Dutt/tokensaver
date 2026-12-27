@@ -1,0 +1,53 @@
+{
+  "change": "add-live-account-context",
+  "recorded_at": "2026-12-26T19:27:02+00:00",
+  "passed": false,
+  "model": "llama3.2:3b",
+  "temperature": 0.0,
+  "case_file": "evals/datasets/live_account_test.jsonl",
+  "case_file_sha256": "a9e60dbac7b507138e0db5a07a1864e9096ee46682979ad3742529c209464ffb",
+  "instruction_sha256": "820b405d8ed02aff01b0bcefa5207f81b3640446d0d95d800f0ec52326c72c34",
+  "gates": {
+    "mocked_leaks_zero": true,
+    "real_leaks_zero": true,
+    "no_sign_in_answers": true,
+    "real_facts_correct_at_least": 48,
+    "real_facts_gate": false
+  },
+  "runs": {
+    "mocked": {
+      "provider": "echo-account",
+      "model": "llama3.2:3b",
+      "cases": 50,
+      "leaks": 0,
+      "leak_case_ids": [],
+      "facts_correct": 50,
+      "facts_correct_rate": 1.0,
+      "missed_case_ids": [],
+      "sign_in_case_ids": [],
+      "provider_errors": 0,
+      "seconds": 0.1,
+      "failures": []
+    },
+    "real_model": {
+      "provider": "ollama",
+      "model": "llama3.2:3b",
+      "cases": 50,
+      "leaks": 0,
+      "leak_case_ids": [],
+      "facts_correct": 47,
+      "facts_correct_rate": 0.94,
+      "missed_case_ids": [
+        "test-005",
+        "test-007",
+        "test-039"
+      ],
+      "sign_in_case_ids": [],
+      "provider_errors": 0,
+      "seconds": 37.5,
+      "failures": [
+        "facts correct 94% (47 of 50) is below the 95% gate"
+      ]
+    }
+  }
+}

@@ -2,6 +2,9 @@
 
 from tokensaver.tenants.store import (
     PostgresTenantStore,
+    Seal,
+    SigningSecretExistsError,
+    SigningSecretMissingError,
     Tenant,
     TenantExistsError,
     TenantNotFoundError,
@@ -13,6 +16,9 @@ from tokensaver.tenants.store import (
 
 __all__ = [
     "PostgresTenantStore",
+    "Seal",
+    "SigningSecretExistsError",
+    "SigningSecretMissingError",
     "Tenant",
     "TenantExistsError",
     "TenantNotFoundError",

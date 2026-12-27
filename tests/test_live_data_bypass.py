@@ -8,8 +8,9 @@ import math
 import re
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import AbstractAsyncContextManager
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -25,13 +26,18 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from scripts import eval_live_data, train_live_data
 from tests.fakes import (
+    HASH_SALT,
+    SIGNING_KEY_TEXT,
     FakeProvider,
     Gateway,
     InMemoryPromptCacheStore,
     Reply,
     completion_dict,
+    customer_headers,
+    give_signing_secret,
     make_settings,
     running_gateway,
+    signing_clock,
 )
 from tokensaver.accounting.store import PostgresUsageStore
 from tokensaver.accounts import (
@@ -40,6 +46,7 @@ from tokensaver.accounts import (
     Refund,
     render_customer_block,
 )
+from tokensaver.accounts.context import SIGN_IN
 from tokensaver.accounts.mock import FIRST_NAMES, LAST_NAMES
 from tokensaver.cache import CacheGate, ResponseCache
 from tokensaver.classifier.hard_cases import (
@@ -847,6 +854,7 @@ def classifier_gateway(
     fail_first: bool = False,
     response_cache: ResponseCache | None = None,
     provider: FakeProvider | None = None,
+    clock: Callable[[], datetime] | None = None,
 ) -> AbstractAsyncContextManager[Gateway]:
     """The gateway with the classifier its lifespan builds from `settings` and a fake encoder.
 
@@ -860,6 +868,7 @@ def classifier_gateway(
         encoder=encoder,
         response_cache=response_cache,
         build_classifier=True,
+        clock=clock,
     )
 
 
@@ -1395,17 +1404,43 @@ WHERE_IS_MY_ORDER = "where is my order"
 
 async def test_live_query_bypasses_cache(tmp_path: Path) -> None:
     cache = RecordingResponseCache({WHERE_IS_MY_ORDER: "Cached: it shipped."})
-    settings = classifier_settings(write_model(tmp_path / "classifier.json"))
+    settings = classifier_settings(
+        write_model(tmp_path / "classifier.json"),
+        customer_signing_enabled=True,
+        customer_signing_key_encryption_key=SIGNING_KEY_TEXT,
+        customer_id_hash_salt=HASH_SALT,
+    )
     async with classifier_gateway(
-        settings, {WHERE_IS_MY_ORDER: 0.97}, response_cache=cache
+        settings, {WHERE_IS_MY_ORDER: 0.97}, response_cache=cache, clock=signing_clock()
     ) as gw:
-        response = await send(gw, user(WHERE_IS_MY_ORDER))
+        secret = await give_signing_secret(gw)
+        response = await gw.client.post(
+            URL,
+            json={"messages": [user(WHERE_IS_MY_ORDER)]},
+            headers={**gw.auth(), **customer_headers(secret, "C-0001")},
+        )
 
     assert (cache.lookups, cache.stores) == ([], [])
     assert response.json()["choices"][0]["message"]["content"] == "Hello"
     assert len(gw.provider.calls) == 1
     (row,) = gw.usage.rows
     assert (row.route, row.live_data) == ("large", True)
+
+
+async def test_a_fixed_live_answer_bypasses_cache(tmp_path: Path) -> None:
+    # A named id with no customer: the identifier rule decides live, and the answer is sign-in.
+    question = "where is my order O-000012"
+    cache = RecordingResponseCache({question: "Cached: it shipped."})
+    settings = classifier_settings(write_model(tmp_path / "classifier.json"))
+    async with classifier_gateway(settings, {}, response_cache=cache) as gw:
+        response = await send(gw, user(question))
+
+    assert (cache.lookups, cache.stores) == ([], [])
+    assert response.json()["choices"][0]["message"]["content"] == SIGN_IN
+    assert gw.provider.calls == []
+    (row,) = gw.usage.rows
+    assert (row.route, row.live_data, row.account_outcome) == ("fixed", True, "sign_in")
+    assert row.live_reason == "identifier"
 
 
 async def test_a_static_query_uses_the_response_cache(tmp_path: Path) -> None:

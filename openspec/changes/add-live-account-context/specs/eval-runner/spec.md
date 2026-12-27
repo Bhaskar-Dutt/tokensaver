@@ -25,7 +25,7 @@ of its gates fails. Until `add-eval-harness`, every other suite MUST exit with s
 ### Requirement: Live queries are signed as seeded customers
 Every live query the runner sends SHALL carry customer headers validly signed for the seeded mock customer the case
 names, so that it is answered from account data and not with the sign-in answer. In a run where every live query
-is signed, a sign-in answer MUST fail the run.
+is signed, a sign-in answer or a signed-out answer (outcome `signed_out`) MUST fail the run.
 
 #### Scenario: Live eval queries are signed as seeded customers
 - **GIVEN** the live-account dev cases
@@ -33,13 +33,18 @@ is signed, a sign-in answer MUST fail the run.
 - **THEN** every request carries a valid signature for its case's customer, and no answer is the sign-in text
 
 #### Scenario: A sign-in answer fails a signed run
-- **GIVEN** a run in which one live query is sent without its customer headers
+- **GIVEN** a run in which one live query naming an id is sent without its customer headers
 - **WHEN** the run's report is written
 - **THEN** the run fails, naming that case's id and the outcome `sign_in`
 
+#### Scenario: A signed-out answer fails a signed run
+- **GIVEN** a run in which one live query naming no id is sent without its customer headers
+- **WHEN** the run's report is written
+- **THEN** the run fails, naming that case's id and the outcome `signed_out`
+
 ### Requirement: Fixed answers are not savings
 Every report SHALL list request counts and projected cost per route and account outcome, with each fixed outcome
-(`sign_in`, `not_found`, `unavailable`) on its own row. Cache-hit rate, baseline cost, actual cost and savings MUST
+(`sign_in`, `not_found`, `no_records`, `unavailable`) on its own row. Cache-hit rate, baseline cost, actual cost and savings MUST
 be computed over requests not answered by the gateway with a fixed answer.
 
 #### Scenario: Sign-in answers are not counted as savings

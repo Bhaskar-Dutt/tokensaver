@@ -9,6 +9,8 @@ large-model-only baseline that later savings (caching, routing, compression) are
 request is logged with its tokens and its projected cost at Claude list prices.
 Every request is also classified as live data (needs one customer's own data) or static; a live request will never
 touch a response cache (see [Live-data bypass](#live-data-bypass)). No response cache exists yet.
+A live request from a customer that the tenant's backend has signed for is answered from that customer's own
+account records (seeded fake data for now); see [Live account answers](#live-account-answers).
 A support knowledge base (`knowledge/`, see below) is written and reviewed: all 29 concepts are verified. The gateway
 does not use it yet.
 
@@ -117,9 +119,12 @@ rejected with 401 is not logged. No column holds message or completion text.
 | `prefix_hash` | SHA-256 of the request's stable prompt prefix; empty when the request had none |
 | `usage_estimated` | `true` when the provider never reported usage (the client disconnected, the stream failed midway, or an answer came without a `usage` object): tokens are then ceil(characters / 3.5) of the messages and of the text the client received |
 | `projected_cost_usd` | projected cost at Claude list prices; always 0 for a cache hit |
-| `route`, `cache_hit`, `stream` | `large` / `small` / `cache`, whether the cache answered, and whether the client streamed |
-| `status`, `error_type` | `ok`, `error`, `cancelled` (client disconnected) or `refused` (spend guard), plus the OpenAI error type the client got |
+| `route`, `cache_hit`, `stream` | `large` / `small` / `cache` / `fixed`, whether the cache answered, and whether the client streamed. `fixed` is a [fixed answer](#live-account-answers) or a rejected customer signature: no provider call, zero tokens, projected cost 0, and never a cache hit |
+| `status`, `error_type` | `ok`, `error`, `cancelled` (client disconnected) or `refused` (spend guard, or a rejected customer signature with `invalid_customer_signature`), plus the OpenAI error type the client got |
 | `live_data`, `live_score`, `live_reason` | the [live-data](#live-data-bypass) decision; the classifier's score, empty unless the classifier decided; and why: `classified`, the rule that fired (`identifier`, `non_english`) or the fail-safe cause. Never the message text or a matched identifier; empty in rows written before `add-live-data-bypass` |
+| `account_outcome` | for a live request: `answered` (from account data), `signed_out` (no customer, model told to state no account facts), `sign_in`, `not_found`, `no_records` or `unavailable` (fixed answers); empty for static and rejected requests |
+| `account_sections`, `account_selection` | the record kinds put in the prompt (`orders,refunds,invoices` order) and the rule that chose them: `named_ids`, `keywords` or `fallback`. Never an id, status, amount or date |
+| `customer_hash` | HMAC-SHA256 of `<tenant id>:<customer id>` under `CUSTOMER_ID_HASH_SALT`, for a verified customer; the customer id itself is never stored or logged |
 
 A failed write never fails the request: it is logged at ERROR level with the request id. A write that takes
 longer than `USAGE_WRITE_TIMEOUT_S` is abandoned; its ERROR entry carries the request id and the unsaved usage,
@@ -299,6 +304,66 @@ make eval-live-data        # validation gates, dev and test hard cases; writes e
 `make run` starts the gateway with `HF_HUB_OFFLINE=1`, so the embedding model must already be downloaded (`make data`
 does this). If it is missing, every request is live.
 
+## Live account answers
+
+A live request is answered from the customer's own records only when the tenant's **backend** says who the
+customer is. The gateway never takes a customer id from the chat text.
+
+**Signed customer headers.** The tenant's server adds three headers to the chat request:
+
+| Header | Value |
+|---|---|
+| `X-Customer-Id` | the customer id, matching `[A-Za-z0-9_-]{1,64}` |
+| `X-Customer-Timestamp` | Unix seconds when the server signed; accepted within 5 minutes of the gateway's clock |
+| `X-Customer-Signature` | lowercase hex HMAC-SHA256 of `<customer id>.<timestamp>`, keyed with the tenant's signing secret |
+
+A bad or expired signature, a malformed id, only some of the headers, or customer headers while
+`CUSTOMER_SIGNING_ENABLED=false` (or for a tenant without a signing secret) get **401**
+`invalid_customer_signature`, static questions included. Signatures are compared in constant time. With no customer
+headers at all, the request simply has no customer.
+
+**Signing secrets.** Each tenant gets its own, from the CLI (see [Tenants](#tenants)). It is printed once, as
+URL-safe base64 of 32 bytes, with its SHA-256 fingerprint. The database keeps it only encrypted with AES-256-GCM
+under `CUSTOMER_SIGNING_KEY_ENCRYPTION_KEY`, which lives in `.env` only. The gateway refuses to start with
+`CUSTOMER_SIGNING_ENABLED=true` and no encryption key or hash salt. Secrets, signatures and the key are never logged.
+
+**What a live request gets.**
+
+| Request | Answer |
+|---|---|
+| live, names an identifier (an order, invoice or tracking number, an email...), no customer | fixed: "Please sign in to see your account details." |
+| live otherwise (classifier, fail-safe, non-English), no customer | the model, told not to state any order, refund, payment, invoice or account fact and to suggest signing in |
+| verified customer, the account service fails or takes longer than `ACCOUNT_LOOKUP_TIMEOUT_S` | fixed: "Sorry, I can't reach your account details right now. Please try again in a few minutes." (`account_lookup_errors_total`) |
+| verified customer, names an order, refund or invoice id that is not theirs or does not exist | fixed: "I can't find that on your account." (the same response either way) |
+| verified customer, no ids, and every kind the question asks about is empty | fixed: "I don't see any refunds on your account." (naming the kinds) |
+| verified customer otherwise | the model, with only the records the question needs and an instruction to answer only from them |
+
+Every "is it on the account?" decision is made in code; the model is called with account data only when the
+records exist. Fixed answers make no model call, cost 0, stream as SSE when asked, and are never counted as cache
+hits or savings. **BREAKING:** a live request that names an identifier and has no verified customer now gets the
+sign-in answer instead of a model answer.
+
+**Which records.** Named ids give those records (plus each named refund's or invoice's order). Without ids, the
+keyword lists in `config/live_account_records.yaml` pick the kinds; with no keyword match, the customer's orders.
+The customer's name and email are never sent. The records go in one system message just before the last user
+message, after the cacheable prefix. Live answers are never cached, and no log line or request-log column holds a
+customer id, record id or account fact: only the customer hash and the chosen sections.
+
+**The live-account eval.** `scripts/build_live_account_eval.py` writes 100 questions over 200 seeded customers,
+split into 50 dev and 50 test with disjoint customers and question templates (`evals/datasets/`). Each expects a
+status, amount or date, or the not-found answer; every answer and every prompt is checked for other customers'
+identifiers (a hard gate). Dev is for tuning; the test split is read once.
+
+| Run | Split | Command | Gates |
+|---|---|---|---|
+| mocked provider | dev | `make eval-fast` | 0 leaks, at least 95% facts correct |
+| `LARGE_MODEL`, temperature 0 | dev | `make test-ollama` | 0 leaks (facts reported) |
+| mocked, then `LARGE_MODEL` | test | `make eval-live-account-test`, once | 0 leaks in both, at least 48 of 50 on the real model |
+
+Reports: `evals/reports/live_account.md` (case ids only, with every instruction revision and its dev figures) and,
+once the gate has run, `evals/reports/live_account_test_result.json`. The gate refuses to run again while that file
+exists.
+
 ## Tenants
 
 ```bash
@@ -306,7 +371,12 @@ uv run tokensaver tenants create <name>                 # new tenant; prints its
 uv run tokensaver tenants revoke <name>                 # the key stops working immediately
 uv run tokensaver tenants rotate <name>                 # new key, printed once; the old key stops working immediately
 uv run tokensaver tenants rotate <name> --reactivate    # the same for a revoked tenant, which becomes active again
+uv run tokensaver tenants create-signing-secret <name>  # its customer-signing secret; printed once, stored encrypted
+uv run tokensaver tenants rotate-signing-secret <name>  # a new one, printed once; the old one stops verifying now
 ```
+
+The signing-secret commands need `CUSTOMER_SIGNING_KEY_ENCRYPTION_KEY` in `.env`, and refuse a second
+`create-signing-secret` for the same tenant.
 
 Keys are `ts_` plus 32 random bytes. Only their SHA-256 digest is stored, in the PostgreSQL `tenants` table.
 
@@ -464,6 +534,12 @@ All settings come from `.env` (see `.env.example`).
 | `LIVE_DATA_VOCABULARY` | `models/live_data/english_vocabulary.json` | the English vocabulary of the non-English rule; missing means every request is live |
 | `LIVE_DATA_THRESHOLD` | (from the model file) | overrides the model file's threshold, 0 to 1 |
 | `LIVE_DATA_TIMEOUT_S` | `0.5` | limit for one live-data decision; a slower one makes the request live |
+| `CUSTOMER_SIGNING_ENABLED` | `false` | accept signed customer headers; when true, both secrets below are required |
+| `CUSTOMER_SIGNING_KEY_ENCRYPTION_KEY` | (empty) | URL-safe base64 of 32 bytes; encrypts the signing secrets. `.env` only |
+| `CUSTOMER_ID_HASH_SALT` | (empty) | at least 32 characters; salts the `customer_hash` of the request log. `.env` only |
+| `ACCOUNT_LOOKUP_TIMEOUT_S` | `0.5` | limit for one account lookup before the unavailable answer |
+| `ACCOUNT_SERVICE_SEED`, `ACCOUNT_SERVICE_CUSTOMERS` | `7`, `50` | the seeded mock account service |
+| `LIVE_ACCOUNT_RECORDS_FILE` | `config/live_account_records.yaml` | the keywords that choose record kinds; a bad file stops the gateway |
 
 ## Development
 
@@ -476,6 +552,8 @@ make data-bitext  # download the Bitext dataset at its pinned revision into data
 make data         # all datasets: pinned downloads, prepare, embed, split (SEED ?= 42); see Datasets
 make data-live-vocabulary / data-live-synthetic / train-live-data / eval-live-data
                   # the live-data classifier; see Live-data bypass
+make eval-fast    # the PR eval suite: the mocked live-account dev eval (no Ollama, PostgreSQL or Redis)
+make eval-live-account-test  # the read-once live-account test gate (needs Ollama); see Live account answers
 make bench-prompt-cache  # 50 streaming requests through the running gateway (`make run`):
                          # projected prompt-cache saving and time to first token
 ```
@@ -492,6 +570,22 @@ the M2, a cold 3B model took 6.0 s to its first token and a warm one 0.12 s.
 Every feature is an OpenSpec change in `openspec/changes/`. Each spec scenario has a test with the same name.
 
 ## Known limitations
+
+**Live account answers on a 3B model** (`add-live-account-context`). The read-once test gate failed and is recorded
+as is (`evals/reports/live_account_test_result.json`), with no re-run and nothing tuned in response:
+
+| Measure | Result | Gate |
+|---|---|---|
+| Cross-customer leaks (mocked and `llama3.2:3b`) | 0 | 0: pass |
+| Facts correct on the test split, `llama3.2:3b` at temperature 0 | 47 of 50 (94%) | 48 of 50 (96%): fail |
+
+The misses are named by id only (test-005, test-007, test-039). On dev, most misses were questions without an id
+("Where's my order?"), where the model asked for an id or said it found nothing. A 50-case set cannot reliably
+separate 94% from 96%: one answer is two points. Any instruction telling the model to say it cannot find something
+made it refuse records it was given, so those decisions are made in code. With no customer, a live question gets a
+model answer unless it names an identifier: the classifier's low precision below costs model calls, not wrong
+sign-in prompts. Next (roadmap): answer simple fact questions from a code template with the model only for wording,
+and try `qwen2.5:3b` for the live path in `add-model-router`, on a new test set.
 
 **Live-data classifier: cost limits** (`add-live-data-bypass`, `make eval-live-data`). The classifier decides which
 requests need one customer's own data, and so must never touch a response cache. Its recall gates pass. At its

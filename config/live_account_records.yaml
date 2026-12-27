@@ -1,0 +1,44 @@
+# Which record kinds a live question needs (add-live-account-context, design decision 5).
+# Matched case-insensitively on word boundaries in the user messages. A question with no named
+# id gets every record of each matched kind; with no match it gets the customer's orders
+# (selection `fallback`). Each kind names the live Bitext intents it serves.
+#
+# Rules the loader enforces: only these three kinds, each a non-empty list of lowercase keywords,
+# and no keyword under two kinds. `paid` and `pay` are left out on purpose: "has my refund been
+# paid yet" is a refund question and must not send the customer's invoices too.
+orders:  # track_order, cancel_order, change_order, delivery_period
+  - order
+  - orders
+  - parcel
+  - package
+  - delivery
+  - deliver
+  - delivered
+  - ship
+  - shipped
+  - shipping
+  - track
+  - tracking
+  - arrive
+  - arrived
+  - cancel
+  - cancelled
+  - item
+  - items
+refunds:  # track_refund, get_refund
+  - refund
+  - refunds
+  - refunded
+  - money back
+  - reimburse
+  - reimbursed
+invoices:  # check_invoice, get_invoice, payment_issue
+  - invoice
+  - invoices
+  - bill
+  - billed
+  - receipt
+  - charge
+  - charged
+  - payment
+  - payments

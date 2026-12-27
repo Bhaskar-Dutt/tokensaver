@@ -59,6 +59,13 @@ def invalid_api_key(message: str) -> OpenAIError:
     return OpenAIError(401, message, "invalid_request_error", code="invalid_api_key")
 
 
+def invalid_customer_signature(message: str) -> OpenAIError:
+    """Customer headers that fail verification (add-live-account-context). Never echo them."""
+    return OpenAIError(
+        401, message, "invalid_request_error", code="invalid_customer_signature"
+    )
+
+
 def from_provider_error(exc: ProviderError) -> OpenAIError:
     """The status and type for each provider failure (design.md, decision 7)."""
     if isinstance(exc, ProviderBadRequest):

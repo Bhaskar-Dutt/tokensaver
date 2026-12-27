@@ -12,6 +12,7 @@ static, non-streaming request may be answered from, or stored in, the response c
 
 import asyncio
 import logging
+import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import replace
 
@@ -29,7 +30,9 @@ from tokensaver.accounting.recorder import (
     estimate_text_tokens,
     with_usage,
 )
+from tokensaver.accounts.context import FixedAnswer, plan_live_answer
 from tokensaver.gateway.auth import require_tenant
+from tokensaver.gateway.customer import verify_customer
 from tokensaver.gateway.errors import OpenAIError, from_provider_error, timeout_error
 from tokensaver.gateway.request_context import request_context
 from tokensaver.gateway.services import Services, get_services
@@ -63,24 +66,61 @@ async def chat_completions(
     settings = services.settings
     # One deadline for everything this request asks of the provider, prefix count included.
     deadline = asyncio.get_running_loop().time() + settings.request_timeout_s
-    decision = await services.decide(body)
-    # No context block yet: the OKF context block arrives in add-grounded-answers.
-    layout = build_layout(prepare(body, settings))
-    upstream = layout.request
     context = request_context(request)
     base = UsageRecord(
         request_id=context.request_id,
         tenant_id=tenant.id,
         model=settings.large_model,
         route="large",
-        stream=upstream.stream,
+        stream=bool(body.stream),
         started_at=context.started_at,
         started_monotonic=context.started_monotonic,
         status="ok",
+    )
+    # The customer comes only from the tenant-signed headers, checked before anything else.
+    identity = await verify_customer(services, request, tenant, base)
+    decision = await services.decide(body)
+    base = replace(
+        base,
         live_data=decision.live,
         live_score=decision.score,
         live_reason=decision.reason,
+        customer_hash=identity.customer_hash if identity is not None else None,
     )
+    plan = await plan_live_answer(
+        decision,
+        identity,
+        body,
+        services.accounts,
+        services.record_keywords,
+        services.account_metrics,
+        settings.account_lookup_timeout_s,
+    )
+    if isinstance(plan, FixedAnswer):
+        # No provider call, no prompt-cache projection, no response cache: zero cost.
+        fixed = replace(
+            base,
+            route="fixed",
+            status="error" if plan.error_type else "ok",
+            error_type=plan.error_type,
+            account_outcome=plan.outcome,
+            account_sections=plan.sections,
+            account_selection=plan.selection,
+        )
+        return await fixed_answer(services, request, fixed, body, plan.text)
+    if plan is not None:
+        base = replace(
+            base,
+            account_outcome=plan.outcome,
+            account_sections=plan.sections,
+            account_selection=plan.selection,
+        )
+    # Customer data (or the no-account-facts instruction) goes just before the last user
+    # message, after the cacheable prefix. The OKF context block arrives in add-grounded-answers.
+    layout = build_layout(
+        prepare(body, settings), customer_block=plan.block if plan else None
+    )
+    upstream = layout.request
     if not upstream.stream:
         cached = await services.response_cache.lookup(upstream, decision)
         if cached is not None:
@@ -132,6 +172,83 @@ async def answer(
     else:
         await services.record(estimated(base, upstream, completion))
     return JSONResponse(completion.model_dump(mode="json", exclude_unset=True))
+
+
+# --- Fixed answers (add-live-account-context) ----------------------------------------------
+
+# The response `model` of a fixed answer: no model answered. The row keeps LARGE_MODEL.
+FIXED_ANSWER_MODEL = "tokensaver-fixed-answer"
+ZERO_USAGE = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+
+
+async def fixed_answer(
+    services: Services,
+    request: Request,
+    record: UsageRecord,
+    body: ChatCompletionRequest,
+    text: str,
+) -> Response:
+    """Send a fixed text as a chat completion, or as SSE when the request streams.
+
+    Recorded once, before the response, with zero tokens: nothing can fail later.
+    """
+    await services.record(record)
+    completion_id = f"chatcmpl-{uuid.uuid4().hex}"
+    created = int(services.clock().timestamp())
+    common = {"id": completion_id, "created": created, "model": FIXED_ANSWER_MODEL}
+    if not body.stream:
+        return JSONResponse(
+            {
+                **common,
+                "object": "chat.completion",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": text},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": ZERO_USAGE,
+            }
+        )
+    chunks: list[dict[str, object]] = [
+        {
+            "index": 0,
+            "delta": {"role": "assistant", "content": text},
+            "finish_reason": None,
+        },
+        {"index": 0, "delta": {}, "finish_reason": "stop"},
+    ]
+    events = [
+        _event(
+            ChatCompletionChunk.model_validate(
+                {**common, "object": "chat.completion.chunk", "choices": [choice]}
+            )
+        )
+        for choice in chunks
+    ]
+    if wants_usage(body):
+        events.append(
+            _event(
+                ChatCompletionChunk.model_validate(
+                    {
+                        **common,
+                        "object": "chat.completion.chunk",
+                        "choices": [],
+                        "usage": ZERO_USAGE,
+                    }
+                )
+            )
+        )
+    events.append("data: [DONE]\n\n")
+
+    async def body_events() -> AsyncGenerator[str, None]:
+        for event in events:
+            yield event
+
+    return StreamingResponse(
+        body_events(), media_type="text/event-stream", headers=SSE_HEADERS
+    )
 
 
 def failed(base: UsageRecord, exc: Exception) -> UsageRecord:

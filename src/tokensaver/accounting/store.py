@@ -39,6 +39,10 @@ class UsageRow:
     live_data: bool | None = None
     live_score: float | None = None
     live_reason: str | None = None
+    account_outcome: str | None = None
+    account_sections: str | None = None
+    account_selection: str | None = None
+    customer_hash: str | None = None
 
 
 @dataclass(frozen=True)

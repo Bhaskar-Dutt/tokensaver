@@ -1,4 +1,4 @@
-.PHONY: up up-obs down run db-migrate test test-ollama lint okf-validate data-bitext data data-live-vocabulary data-live-synthetic train-live-data eval-live-data bench-prompt-cache eval-fast eval-nightly eval-import final-eval
+.PHONY: up up-obs down run db-migrate test test-ollama lint okf-validate data-bitext data data-live-vocabulary data-live-synthetic train-live-data eval-live-data bench-prompt-cache eval-fast eval-live-account-test eval-nightly eval-import final-eval
 
 up:
 	docker compose up -d
@@ -59,6 +59,10 @@ eval-live-data:
 
 eval-fast:
 	uv run python -m tokensaver.evals.run --suite pr
+
+# Read-once live-account test gate (needs Ollama). Refuses if evals/reports/live_account_test_result.json exists.
+eval-live-account-test:
+	uv run python scripts/eval_live_account_test.py
 
 eval-nightly:
 	uv run python -m tokensaver.evals.run --suite nightly

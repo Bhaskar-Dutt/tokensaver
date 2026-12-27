@@ -18,18 +18,19 @@ A fixed answer MUST make no provider call and no prompt-cache projection. It com
 zero usage, or, for a streaming request, as SSE content and stop chunks ending with `data: [DONE]`.
 
 #### Scenario: A fixed answer streams as SSE
-- **GIVEN** a request classified live with no customer headers and `"stream": true`
+- **GIVEN** a request decided live by the identifier rule with no customer headers and `"stream": true`
 - **WHEN** it is sent as a chat completion
 - **THEN** the response is `text/event-stream` whose content chunks join to the sign-in text, followed by a chunk with finish reason `stop` and `data: [DONE]`
 - **AND** the provider is not called
 
 ### Requirement: Sign-in answer for a live request without a customer
-A request whose live decision came from the classifier (`classified`) or the identifier rule, and that has no
-verified customer, SHALL get the sign-in fixed answer. The account service MUST NOT be called, and the row MUST
-show a projected cost of 0.
+A request whose live decision came from the identifier rule (it names an identifier, such as an order, invoice or
+tracking number), and that has no verified customer, SHALL get the sign-in fixed answer. The account service MUST NOT be called, and the row
+MUST show a projected cost of 0. A live decision from the classifier MUST NOT by itself give the sign-in answer:
+the classifier flags many general questions live, and those still deserve an answer.
 
 #### Scenario: Missing customer on a live query
-- **GIVEN** customer signing enabled and a classifier that decides "where is my refund" live with reason `classified`
+- **GIVEN** customer signing enabled and the user message "where is my refund R-000003", decided live with reason `identifier`
 - **WHEN** it is sent with no customer headers, without streaming
 - **THEN** the answer is the sign-in text with zero usage
 - **AND** neither the account service nor the provider is called, and the row has route `fixed`, `account_outcome` `sign_in` and projected cost 0
@@ -40,10 +41,15 @@ show a projected cost of 0.
 - **THEN** the answer is the sign-in text, and neither the account service nor the provider is called
 
 ### Requirement: No account facts without account data
-A live request decided by the fail-safe rule or the `non_english` rule, with no verified customer, SHALL be
-answered by the provider with a fixed gateway instruction just before the last user message. The instruction MUST
+A live request decided by the classifier, the fail-safe rule or the `non_english` rule, with no verified customer,
+SHALL be answered by the provider with a fixed gateway instruction just before the last user message. The instruction MUST
 forbid stating any specific order, refund, payment, invoice or account fact and MUST suggest signing in for account
 questions. No account data is added.
+
+#### Scenario: A classified live request without a customer is told to state no account facts
+- **GIVEN** a classifier that decides "What is your refund policy?" live with reason `classified`
+- **WHEN** it is sent with no customer headers
+- **THEN** the provider is called once with the no-account-facts instruction just before the last user message, the account service is not called, and the row has `account_outcome` `signed_out`
 
 #### Scenario: A fail-safe live request without a customer is told to state no account facts
 - **GIVEN** a classifier that fails safe (`model_missing`) and the user message "where is my refund"
@@ -101,19 +107,19 @@ keyword rules derive from the user messages, or the customer's orders when no ru
 and email MUST NOT be in it.
 
 #### Scenario: A named order sends only that order
-- **GIVEN** customer `C-0001` with several orders, refunds and invoices, and the signed live message "what's the status of O-000002", O-000002 being one of its orders
+- **GIVEN** customer `C-0002` (seed 7) with several orders, refunds and invoices, and the signed live message "what's the status of X", X being one of its orders
 - **WHEN** the prompt is built
-- **THEN** its customer block lists O-000002 and no other order, and has no refund or invoice section
+- **THEN** its customer block lists X and no other order, and has no refund or invoice section
 
 #### Scenario: A refund question without ids sends only refunds
-- **GIVEN** customer `C-0001` with orders, refunds and invoices, and the signed live message "has my refund been paid yet"
+- **GIVEN** customer `C-0002` (seed 7) with orders, refunds and invoices, and the signed live message "has my refund been paid yet"
 - **WHEN** the prompt is built
-- **THEN** its customer block lists every refund of `C-0001` and the orders they belong to, and no invoice
+- **THEN** its customer block lists every refund of `C-0002` and the orders they belong to, and no invoice
 
 #### Scenario: A question no keyword rule matches sends only orders
-- **GIVEN** customer `C-0001` and the signed live message "any news?"
+- **GIVEN** customer `C-0002` (seed 7), which has refunds and invoices, and the signed live message "any news?"
 - **WHEN** the prompt is built
-- **THEN** its customer block lists the orders of `C-0001` and has no refund or invoice section
+- **THEN** its customer block lists the orders of `C-0002` and has no refund or invoice section
 - **AND** its row has `account_sections` `orders` and `account_selection` `fallback`
 
 #### Scenario: The customer's name and email are not sent
@@ -128,15 +134,15 @@ request-log row MUST hold `account_sections`, the chosen kinds in the fixed orde
 hash. Neither MUST hold a customer id, record id, status, amount, date, name or email.
 
 #### Scenario: Chosen sections are logged without account data
-- **GIVEN** customer `C-0001` with refunds, and the signed live message "has my refund been paid yet"
+- **GIVEN** customer `C-0002` (seed 7), which has refunds, and the signed live message "has my refund been paid yet"
 - **WHEN** it is answered
 - **THEN** its row has `account_sections` `orders,refunds` and `account_selection` `keywords`
-- **AND** one INFO log line names the same sections and selection and the customer hash, and neither the line nor the row holds `C-0001` or any of its record ids, statuses, amounts or dates
+- **AND** one INFO log line names the same sections and selection and the customer hash, and neither the line nor the row holds `C-0002` or any of its record ids, statuses, amounts or dates
 
 #### Scenario: Named ids are logged as the selection
-- **GIVEN** the signed live message "what's the status of O-000002", O-000002 being an order of the customer
+- **GIVEN** the signed live message "what's the status of X", X being an order of the customer
 - **WHEN** it is answered
-- **THEN** its row has `account_sections` `orders` and `account_selection` `named_ids`, and holds no `O-000002`
+- **THEN** its row has `account_sections` `orders` and `account_selection` `named_ids`, and holds no X
 
 ### Requirement: Customer data after the prefix
 The selected records SHALL be rendered by the account renderer into one system message just before the last user
@@ -150,14 +156,34 @@ request without customer data.
 - **AND** the prefix hash equals that of the request without customer data, and the projected prompt-cache entry holds no account record
 
 ### Requirement: Answers use only the given account facts
-The account-facts instruction SHALL tell the model to answer only from the given records, to say that it cannot
-find something when the records do not hold it, and never to guess a status, amount or date. A selected kind with
-no records MUST be rendered as "none".
+The provider SHALL be called with account data only when records the question asks about exist. The account-facts
+instruction MUST tell the model to answer only from the given records and never to guess a status, amount or date.
+It MUST NOT tell the model to say it cannot find something: the gateway decides that in code (ids not on the
+account, empty sections), with fixed answers. A selected kind with no records that is sent alongside other records
+MUST be rendered as "none".
 
-#### Scenario: A customer with no refunds is told so in the prompt
-- **GIVEN** a seeded customer with no refunds and the signed live message "where is my refund"
+#### Scenario: The account-facts instruction has no can't-find wording
+- **GIVEN** a signed live request for `C-0002` (seed 7) that reaches the provider
 - **WHEN** the prompt is built
-- **THEN** the customer-data message begins with the account-facts instruction and holds "Refunds: none"
+- **THEN** the customer-data message begins with the account-facts instruction, which says to answer only from the given records and never to guess, and holds neither "can't find" nor "cannot find"
+
+### Requirement: Empty sections get the no-records answer
+A signed live request without ids (selection `keywords` or `fallback`) whose asked kinds all have no records SHALL
+get the fixed answer "I don't see any {kinds} on your account.", without a provider call. `{kinds}` names those
+kinds in the order orders, refunds, invoices, joined by ", " and a final " or ". The row MUST have route `fixed`,
+`account_outcome` `no_records`, the chosen sections and selection, and cost 0. If some asked kinds have records, the
+provider is called.
+
+#### Scenario: A customer with no refunds gets the no-records answer
+- **GIVEN** customer `C-0001` (seed 7), which has no refunds, and the signed live message "where is my refund"
+- **WHEN** it is sent as a chat completion
+- **THEN** the answer is "I don't see any refunds on your account." with zero usage, and the provider is not called
+- **AND** the row has route `fixed`, `account_outcome` `no_records`, `account_sections` `orders,refunds`, `account_selection` `keywords` and projected cost 0
+
+#### Scenario: Some asked kinds have records
+- **GIVEN** customer `C-0001` (seed 7), which has invoices but no refunds, and the signed live message "any refunds or invoices on my account?"
+- **WHEN** it is sent as a chat completion
+- **THEN** the provider is called, and its customer block lists the invoices of `C-0001` and holds "Refunds: none"
 
 ### Requirement: Account service failure
 If the account service raises, or does not answer within `ACCOUNT_LOOKUP_TIMEOUT_S`, the request SHALL get the

@@ -1,10 +1,11 @@
+import base64
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-from tests.fakes import PRICES_FILE
+from tests.fakes import PRICES_FILE, RECORDS_FILE
 from tokensaver.gateway.app import create_app
 from tokensaver.settings import Settings, get_settings
 
@@ -76,6 +77,7 @@ def gateway_env(
         "LARGE_MODEL": "llama3.2:3b",
         "PRICE_PROFILE": "claude-list-2026-12",
         "PRICES_FILE": str(PRICES_FILE),
+        "LIVE_ACCOUNT_RECORDS_FILE": str(RECORDS_FILE),
     }
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -194,3 +196,81 @@ def test_the_live_data_timeout_must_be_positive(
 
     with pytest.raises(ValidationError, match="live_data_timeout_s"):
         create_app()
+
+
+# --- add-live-account-context ------------------------------------------------------------
+
+GOOD_KEY = base64.urlsafe_b64encode(bytes(range(32))).decode()
+GOOD_SALT = "s" * 32
+
+
+def test_signing_enabled_without_the_encryption_key_refuses_to_start(
+    gateway_env: pytest.MonkeyPatch,
+) -> None:
+    gateway_env.setenv("CUSTOMER_SIGNING_ENABLED", "true")
+    gateway_env.setenv("CUSTOMER_ID_HASH_SALT", GOOD_SALT)
+    gateway_env.setenv("CUSTOMER_SIGNING_KEY_ENCRYPTION_KEY", "")
+
+    with pytest.raises(ValidationError) as info:
+        create_app()
+
+    assert "CUSTOMER_SIGNING_KEY_ENCRYPTION_KEY" in str(info.value)
+    assert GOOD_SALT not in str(info.value)
+
+    get_settings.cache_clear()
+    gateway_env.setenv("CUSTOMER_SIGNING_KEY_ENCRYPTION_KEY", GOOD_KEY)
+    assert create_app().title == "TokenSaver gateway"
+
+
+@pytest.mark.parametrize(
+    ("variable", "bad"),
+    [
+        (
+            "CUSTOMER_SIGNING_KEY_ENCRYPTION_KEY",
+            base64.urlsafe_b64encode(b"k" * 16).decode(),
+        ),
+        ("CUSTOMER_SIGNING_KEY_ENCRYPTION_KEY", "not base64 at all!"),
+        ("CUSTOMER_ID_HASH_SALT", "tensecrets"),
+    ],
+)
+def test_signing_enabled_with_a_malformed_key_or_a_short_salt_refuses_to_start(
+    gateway_env: pytest.MonkeyPatch, variable: str, bad: str
+) -> None:
+    gateway_env.setenv("CUSTOMER_SIGNING_ENABLED", "true")
+    gateway_env.setenv("CUSTOMER_SIGNING_KEY_ENCRYPTION_KEY", GOOD_KEY)
+    gateway_env.setenv("CUSTOMER_ID_HASH_SALT", GOOD_SALT)
+    gateway_env.setenv(variable, bad)
+
+    with pytest.raises(ValidationError) as info:
+        create_app()
+
+    message = str(info.value)
+    assert variable in message
+    for secret in (bad, GOOD_KEY, GOOD_SALT):
+        assert secret not in message
+
+
+def test_the_example_env_file_leaves_the_secrets_empty() -> None:
+    lines = ENV_EXAMPLE.read_text().splitlines()
+
+    assert "CUSTOMER_SIGNING_ENABLED=false" in lines
+    assert "CUSTOMER_SIGNING_KEY_ENCRYPTION_KEY=" in lines
+    assert "CUSTOMER_ID_HASH_SALT=" in lines
+    settings = Settings(_env_file=ENV_EXAMPLE)  # type: ignore[call-arg]
+    assert settings.customer_signing_enabled is False
+    assert settings.customer_signing_key_encryption_key is None
+    assert settings.customer_id_hash_salt is None
+
+
+def test_account_settings_have_defaults(gateway_env: pytest.MonkeyPatch) -> None:
+    gateway_env.delenv("LIVE_ACCOUNT_RECORDS_FILE")
+    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+
+    assert settings.customer_signing_enabled is False
+    assert settings.encryption_key() is None
+    assert settings.account_lookup_timeout_s == 0.5
+    assert settings.account_service_seed == 7
+    assert settings.account_service_customers == 50
+    assert settings.live_account_records_file == Path(
+        "config/live_account_records.yaml"
+    )

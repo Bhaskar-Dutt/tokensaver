@@ -89,6 +89,10 @@ guardrails, reliability, evals, observability.
 ## Evals and data hygiene
 - Splits are grouped by near-duplicate clusters (cosine >= 0.98, chosen from same-intent band samples; see
   `data/README.md`) and stratified by intent. The leakage check uses the same threshold.
+- Live-account eval, reviewer only like the live-data hard cases: NEVER delete or edit
+  `evals/reports/live_account_test_result.json`, and never read `evals/datasets/live_account_test.jsonl` outside
+  `make eval-live-account-test`. Tune instructions and selection on the dev split only, and change nothing in
+  response to the test result: a failure is reported to the reviewer, who decides.
 - Tune only on validation data. Test splits are read only by `make final-eval`. One exception: the live-data
   synthetic generation (`make data-live-synthetic`) looks up the cached vectors of `queries_test` and `replay_test`
   to drop near-duplicates of them, and records counts only.
@@ -112,6 +116,11 @@ guardrails, reliability, evals, observability.
   the request is live. A mock account service with seeded fake data (`tokensaver.accounts`) answers live queries.
 - Live requests never read or write a response cache: every response cache sits behind `CacheGate`.
   Customer-specific data always goes after the cacheable prefix, just before the last user message.
+- Customer identity (`add-live-account-context`): the customer id comes ONLY from the tenant backend's signed
+  headers (`X-Customer-Id`, `-Timestamp`, `-Signature`), never from chat text. Account lookups use that id only.
+  Whether something is on the account (an unknown or foreign id, an empty section) is decided in code with a fixed
+  answer, never by the model. Live answers and fixed answers are never cached. No log line or request-log column
+  may hold a customer id, record id, account fact, signing secret or signature: log `customer_hash` instead.
 - GitHub: create the remote repo only at `add-load-tests-ci` (`brew install gh`, `gh auth login`, `gh repo create`).
 
 ## Commands
@@ -122,3 +131,5 @@ make data-bitext (download the Bitext dataset at its pinned revision into data/r
 make data (pinned downloads of all datasets, then prepare, embed and split; SEED ?= 42; peak memory under 2 GiB per step)
 uv run tokensaver okf verify <concept> --by <name> | uv run tokensaver okf unverify <concept> (reviewer only, interactive)
 make eval-fast (PR suite) | make eval-nightly + Colab judging + make eval-import | make final-eval (once, at the end)
+make eval-live-account-test (the read-once live-account test gate; needs Ollama; refuses once its result exists)
+uv run tokensaver tenants create-signing-secret <tenant> | uv run tokensaver tenants rotate-signing-secret <tenant>

@@ -27,11 +27,14 @@ from tests.fakes import (
     PaidFakeProvider,
     Reply,
     completion_dict,
+    customer_headers,
+    expected_customer_hash,
     make_settings,
     raw_stream,
     running_gateway,
     sse_events,
 )
+from tests.test_live_account_context import account_gateway, ask
 from tests.test_providers import ollama_with
 from tokensaver.accounting.prices import PriceTable, UnpricedModelError
 from tokensaver.accounting.recorder import (
@@ -272,6 +275,18 @@ async def test_cache_hit_costs_zero(prices: PriceTable) -> None:
     assert (row.route, row.cache_hit) == ("cache", True)
     assert row.projected_cost_usd == 0
     assert (row.input_tokens, row.output_tokens) == (1000, 500)
+
+
+async def test_a_fixed_record_is_priced_at_zero(prices: PriceTable) -> None:
+    store = InMemoryUsageStore()
+    record = a_record(route="fixed", account_outcome="sign_in")
+
+    assert await record_usage(store, prices, UsageMetrics(), record, timeout_s=2.0)
+
+    (row,) = store.rows
+    assert (row.route, row.cache_hit) == ("fixed", False)
+    assert row.projected_cost_usd == 0
+    assert row.account_outcome == "sign_in"
 
 
 def test_local_model_without_a_stand_in_is_rejected() -> None:
@@ -661,3 +676,69 @@ async def test_client_keep_alive_is_replaced_by_the_gateway_setting() -> None:
     (upstream,) = seen
     assert json.loads(upstream.content)["keep_alive"] == "30m"
     await provider.aclose()
+
+
+# --- add-live-account-context ------------------------------------------------------------
+
+
+async def test_a_fixed_answer_is_logged_at_zero_cost() -> None:
+    async with account_gateway() as (gw, _, _):
+        await ask(gw, "where is my order O-000012")  # an id, no customer: sign-in
+
+        (row,) = gw.usage.rows
+        assert (row.route, row.cache_hit, row.status) == ("fixed", False, "ok")
+        assert (row.model, row.stand_in_model) == ("llama3.2:3b", "claude-sonnet-5-5")
+        assert (
+            row.input_tokens,
+            row.cached_input_tokens,
+            row.cache_write_input_tokens,
+            row.output_tokens,
+        ) == (0, 0, 0, 0)
+        assert row.prefix_hash is None
+        assert row.projected_cost_usd == 0
+
+
+async def test_a_customer_signature_rejection_is_logged_at_zero_cost() -> None:
+    async with account_gateway() as (gw, secret, _):
+        headers = {**gw.auth(), **customer_headers(secret, "C-0001")}
+        headers["X-Customer-Signature"] = "0" * 64
+        response = await gw.client.post(
+            "/v1/chat/completions", json=chat("where is my order"), headers=headers
+        )
+
+        assert response.status_code == 401
+        (row,) = gw.usage.rows
+        assert (row.route, row.status, row.error_type) == (
+            "fixed",
+            "refused",
+            "invalid_customer_signature",
+        )
+        assert (row.input_tokens, row.output_tokens, row.projected_cost_usd) == (
+            0,
+            0,
+            0,
+        )
+        assert row.account_outcome is None
+
+
+async def test_a_signed_live_answer_logs_its_outcome_and_customer_hash() -> None:
+    async with account_gateway() as (gw, secret, _):
+        await ask(gw, "where is my order", secret, "C-0001")
+
+        (row,) = gw.usage.rows
+        assert (row.route, row.account_outcome) == ("large", "answered")
+        assert row.customer_hash == expected_customer_hash(1, "C-0001")
+        assert all("C-0001" not in str(v) for v in asdict(row).values())
+
+
+async def test_a_static_request_logs_no_outcome() -> None:
+    async with running_gateway() as gw:
+        await gw.client.post(
+            "/v1/chat/completions",
+            json=chat("what is your refund policy"),
+            headers=gw.auth(),
+        )
+
+        (row,) = gw.usage.rows
+        assert (row.account_outcome, row.customer_hash) == (None, None)
+        assert (row.account_sections, row.account_selection) == (None, None)

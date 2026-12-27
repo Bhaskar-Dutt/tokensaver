@@ -12,7 +12,20 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from tests.fakes import make_settings
 from tokensaver import cli
 from tokensaver.db import make_engine, make_sessionmaker
-from tokensaver.tenants import PostgresTenantStore, Tenant, hash_key
+from tokensaver.identity.secrets import (
+    SecretCipher,
+    encode_secret,
+    fingerprint,
+    generate_secret,
+)
+from tokensaver.tenants import (
+    PostgresTenantStore,
+    SigningSecretExistsError,
+    SigningSecretMissingError,
+    Tenant,
+    TenantNotFoundError,
+    hash_key,
+)
 
 pytestmark = pytest.mark.db
 
@@ -230,3 +243,64 @@ def _authenticated_tenant(url: str, key: str) -> Tenant | None:
             await engine.dispose()
 
     return asyncio.run(lookup())
+
+
+# --- add-live-account-context: signing secrets --------------------------------------------
+
+KEY = bytes(range(32))
+
+
+async def test_the_store_keeps_signing_secrets_only_encrypted(
+    pg_store: PostgresTenantStore, pg_engine: AsyncEngine
+) -> None:
+    tenant, _ = await pg_store.create("acme")
+    cipher = SecretCipher(KEY)
+    secret = generate_secret()
+
+    await pg_store.create_signing_secret(
+        "acme", lambda tid: cipher.encrypt(tid, secret), fingerprint(secret)
+    )
+
+    row = await _tenant_row(pg_engine, "acme")
+    for value in row.values():
+        assert secret not in (
+            bytes(value) if isinstance(value, bytes | memoryview) else b""
+        )
+        assert encode_secret(secret) not in str(value)
+    assert row["signing_secret_fingerprint"] == fingerprint(secret)
+    assert row["signing_secret_rotated_at"] is not None
+    stored = await pg_store.signing_secret_ciphertext(tenant.id)
+    assert stored is not None and cipher.decrypt(tenant.id, stored) == secret
+
+
+async def test_the_store_refuses_a_second_secret_and_a_rotation_without_one(
+    pg_store: PostgresTenantStore,
+) -> None:
+    tenant, _ = await pg_store.create("acme")
+    cipher = SecretCipher(KEY)
+    first, second = generate_secret(), generate_secret()
+
+    with pytest.raises(SigningSecretMissingError):
+        await pg_store.rotate_signing_secret(
+            "acme", lambda tid: cipher.encrypt(tid, first), fingerprint(first)
+        )
+    assert await pg_store.signing_secret_ciphertext(tenant.id) is None
+
+    await pg_store.create_signing_secret(
+        "acme", lambda tid: cipher.encrypt(tid, first), fingerprint(first)
+    )
+    with pytest.raises(SigningSecretExistsError):
+        await pg_store.create_signing_secret(
+            "acme", lambda tid: cipher.encrypt(tid, second), fingerprint(second)
+        )
+    stored = await pg_store.signing_secret_ciphertext(tenant.id)
+    assert stored is not None and cipher.decrypt(tenant.id, stored) == first
+
+    await pg_store.rotate_signing_secret(
+        "acme", lambda tid: cipher.encrypt(tid, second), fingerprint(second)
+    )
+    stored = await pg_store.signing_secret_ciphertext(tenant.id)
+    assert stored is not None and cipher.decrypt(tenant.id, stored) == second
+
+    with pytest.raises(TenantNotFoundError):
+        await pg_store.create_signing_secret("nobody", lambda tid: b"", "0" * 64)

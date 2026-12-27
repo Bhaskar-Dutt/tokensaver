@@ -3,17 +3,31 @@
 Secrets and model names live here and nowhere else in the code.
 """
 
+import base64
+import binascii
 import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal, get_args
 
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from tokensaver.accounting.prices import CacheTTL
 
 MAX_USAGE_WRITE_TIMEOUT_S = 5.0
+ENCRYPTION_KEY_BYTES = 32
+MIN_SALT_CHARS = 32
+
+
+def decode_key(text: str) -> bytes | None:
+    """The bytes of a URL-safe base64 key of exactly 32 bytes, or None if it is not one."""
+    try:
+        raw = base64.urlsafe_b64decode(text.strip().encode("ascii"))
+    except (binascii.Error, ValueError, UnicodeEncodeError):
+        return None
+    return raw if len(raw) == ENCRYPTION_KEY_BYTES else None
+
 
 # What Ollama accepts for keep_alive: whole seconds (-1 = forever, 0 = unload at once), or a
 # Go duration such as 30m, 1h30m or 1.5h.
@@ -38,6 +52,8 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         # .env also holds settings for later changes (judge, embeddings, prices).
         extra="ignore",
+        # Errors name the variable but never echo its value: some settings are secrets.
+        hide_input_in_errors=True,
     )
 
     database_url: str
@@ -82,6 +98,69 @@ class Settings(BaseSettings):
     live_data_threshold: float | None = None
     # Longest the live/static decision may take before the request is treated as live.
     live_data_timeout_s: float = Field(default=0.5, gt=0.0)
+
+    # Signed customer identity (add-live-account-context). Off by default: no request can then carry
+    # a customer, and customer headers get 401. Both secrets live in .env only, never .env.example.
+    customer_signing_enabled: bool = False
+    # 32 random bytes, URL-safe base64: encrypts the tenants' signing secrets at rest (AES-256-GCM).
+    customer_signing_key_encryption_key: SecretStr | None = None
+    # Keys the customer hash logged instead of a customer id; at least 32 characters.
+    customer_id_hash_salt: SecretStr | None = None
+    # Live account context: the gateway's mock account service and its lookup limit.
+    account_lookup_timeout_s: float = Field(default=0.5, gt=0.0)
+    account_service_seed: int = 7
+    account_service_customers: int = Field(default=50, ge=1, le=9_999)
+    live_account_records_file: Path = Path("config/live_account_records.yaml")
+
+    @field_validator(
+        "customer_signing_key_encryption_key", "customer_id_hash_salt", mode="before"
+    )
+    @classmethod
+    def _empty_secret_is_unset(cls, value: Any) -> Any:
+        # .env.example leaves both empty; an empty value means "not set".
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("customer_signing_key_encryption_key")
+    @classmethod
+    def _encryption_key_is_32_bytes(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None and decode_key(value.get_secret_value()) is None:
+            raise ValueError(
+                "CUSTOMER_SIGNING_KEY_ENCRYPTION_KEY must be the URL-safe base64 of exactly "
+                "32 random bytes"
+            )
+        return value
+
+    @field_validator("customer_id_hash_salt")
+    @classmethod
+    def _salt_is_long_enough(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None and len(value.get_secret_value()) < MIN_SALT_CHARS:
+            raise ValueError(
+                f"CUSTOMER_ID_HASH_SALT must have at least {MIN_SALT_CHARS} characters"
+            )
+        return value
+
+    @model_validator(mode="after")
+    def _signing_needs_its_secrets(self) -> "Settings":
+        if self.customer_signing_enabled:
+            for name, value in (
+                (
+                    "CUSTOMER_SIGNING_KEY_ENCRYPTION_KEY",
+                    self.customer_signing_key_encryption_key,
+                ),
+                ("CUSTOMER_ID_HASH_SALT", self.customer_id_hash_salt),
+            ):
+                if value is None:
+                    raise ValueError(
+                        f"{name} must be set in .env when CUSTOMER_SIGNING_ENABLED is true"
+                    )
+        return self
+
+    def encryption_key(self) -> bytes | None:
+        """The 32-byte key that encrypts signing secrets, or None when unset."""
+        key = self.customer_signing_key_encryption_key
+        return None if key is None else decode_key(key.get_secret_value())
 
     @field_validator("ollama_keep_alive")
     @classmethod

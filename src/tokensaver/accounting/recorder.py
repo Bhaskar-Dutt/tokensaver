@@ -21,7 +21,8 @@ from tokensaver.accounting.store import UsageRow, UsageStore
 
 log = logging.getLogger("tokensaver.accounting")
 
-type Route = Literal["large", "small", "cache"]
+# `fixed`: the gateway answered or refused with no provider call (add-live-account-context).
+type Route = Literal["large", "small", "cache", "fixed"]
 type Status = Literal["ok", "error", "cancelled", "refused"]
 
 
@@ -68,6 +69,11 @@ class UsageRecord:
     live_data: bool | None = None
     live_score: float | None = None
     live_reason: str | None = None
+    # The live account context (add-live-account-context); never account data or a customer id.
+    account_outcome: str | None = None
+    account_sections: str | None = None
+    account_selection: str | None = None
+    customer_hash: str | None = None
 
 
 def estimate_text_tokens(chars: int) -> int:
@@ -106,10 +112,12 @@ def price_record(
 ) -> UsageRow:
     """Price `record` into a log row. Raises `UnpricedModelError` for an unknown model.
 
-    Cache writes are priced at the rate for the prompt-cache `ttl`.
+    Cache writes are priced at the rate for the prompt-cache `ttl`. A `fixed` row (no provider
+    call) is priced at exactly 0, like a cache hit, but is not one.
     """
     price = prices.price_for(record.model)
     cache_hit = record.route == "cache"
+    free = cache_hit or record.route == "fixed"
     cached, written = cache_tokens(record)
     elapsed = (time.monotonic() if now is None else now) - record.started_monotonic
     return UsageRow(
@@ -133,7 +141,7 @@ def price_record(
             record.output_tokens,
             cache_write_input_tokens=written,
             ttl=ttl,
-            cache_hit=cache_hit,
+            cache_hit=free,
         ),
         latency_ms=max(0, round(elapsed * 1000)),
         status=record.status,
@@ -143,6 +151,10 @@ def price_record(
         live_data=record.live_data,
         live_score=record.live_score,
         live_reason=record.live_reason,
+        account_outcome=record.account_outcome,
+        account_sections=record.account_sections,
+        account_selection=record.account_selection,
+        customer_hash=record.customer_hash,
     )
 
 

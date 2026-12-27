@@ -14,7 +14,7 @@ MUST NOT use a response cache. The projected prompt cache is not a response cach
 - **THEN** the response cache is neither read nor written, and the answer comes from the provider with route `large`
 
 #### Scenario: A fixed live answer bypasses cache
-- **GIVEN** a response cache that holds an answer for "where is my order", and a model that classifies it live
+- **GIVEN** a response cache that holds an answer for "where is my order O-000012", which the identifier rule decides live
 - **WHEN** the request is sent with no customer headers, without streaming
 - **THEN** the response cache is neither read nor written, and the answer is the sign-in text with route `fixed`
 

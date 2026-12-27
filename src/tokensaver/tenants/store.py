@@ -2,6 +2,7 @@
 
 import hashlib
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol, cast
 
@@ -30,6 +31,19 @@ class TenantNotFoundError(Exception):
 
 class TenantRevokedError(Exception):
     """The tenant is revoked, and rotating its key was not asked to reactivate it."""
+
+
+class SigningSecretExistsError(Exception):
+    """The tenant already has a signing secret; rotate it instead."""
+
+
+class SigningSecretMissingError(Exception):
+    """The tenant has no signing secret to rotate; create one first."""
+
+
+# Seals a new signing secret for a tenant id: returns what is stored (nonce || AES-GCM ciphertext).
+# The store passes the id because the ciphertext is bound to it (add-live-account-context).
+type Seal = Callable[[int], bytes]
 
 
 def generate_key() -> str:
@@ -61,6 +75,22 @@ class TenantStore(Protocol):
         """Give the tenant a new key and return it (shown once, never stored), with whether
         the tenant had been revoked. Every previous key stops working. A revoked tenant is
         rotated, and made active again, only with `reactivate`."""
+        ...
+
+    async def create_signing_secret(
+        self, name: str, seal: Seal, fingerprint: str
+    ) -> Tenant:
+        """Store `seal(tenant id)` as the tenant's first signing secret. Refuses if it has one."""
+        ...
+
+    async def rotate_signing_secret(
+        self, name: str, seal: Seal, fingerprint: str
+    ) -> Tenant:
+        """Replace the tenant's signing secret. Refuses if it has none."""
+        ...
+
+    async def signing_secret_ciphertext(self, tenant_id: int) -> bytes | None:
+        """The tenant's stored (encrypted) signing secret, or None."""
         ...
 
 
@@ -142,3 +172,58 @@ class PostgresTenantStore:
                 )
             await session.commit()
         return Tenant(id=row.id, name=row.name), key, row.was_revoked
+
+    async def create_signing_secret(
+        self, name: str, seal: Seal, fingerprint: str
+    ) -> Tenant:
+        return await self._set_signing_secret(name, seal, fingerprint, replace=False)
+
+    async def rotate_signing_secret(
+        self, name: str, seal: Seal, fingerprint: str
+    ) -> Tenant:
+        return await self._set_signing_secret(name, seal, fingerprint, replace=True)
+
+    async def _set_signing_secret(
+        self, name: str, seal: Seal, fingerprint: str, *, replace: bool
+    ) -> Tenant:
+        """Read the row FOR UPDATE, check it, then write the sealed secret, in one transaction."""
+        async with self._sessions() as session:
+            row = (
+                await session.execute(
+                    select(TenantRow.id, TenantRow.signing_secret_ciphertext)
+                    .where(TenantRow.name == name)
+                    .with_for_update()
+                )
+            ).first()
+            if row is None:
+                raise TenantNotFoundError(f"no such tenant: {name}")
+            has_secret = row.signing_secret_ciphertext is not None
+            if has_secret and not replace:
+                raise SigningSecretExistsError(
+                    f"tenant {name} already has a signing secret; use "
+                    "`tokensaver tenants rotate-signing-secret` to replace it"
+                )
+            if not has_secret and replace:
+                raise SigningSecretMissingError(
+                    f"tenant {name} has no signing secret; use "
+                    "`tokensaver tenants create-signing-secret` first"
+                )
+            await session.execute(
+                update(TenantRow)
+                .where(TenantRow.id == row.id)
+                .values(
+                    signing_secret_ciphertext=seal(row.id),
+                    signing_secret_fingerprint=fingerprint,
+                    signing_secret_rotated_at=func.now(),
+                )
+            )
+            await session.commit()
+        return Tenant(id=row.id, name=name)
+
+    async def signing_secret_ciphertext(self, tenant_id: int) -> bytes | None:
+        query = select(TenantRow.signing_secret_ciphertext).where(
+            TenantRow.id == tenant_id
+        )
+        async with self._sessions() as session:
+            value = (await session.execute(query)).scalar_one_or_none()
+        return bytes(value) if value is not None else None

@@ -36,25 +36,29 @@ data. This change adds both, and an eval that proves zero cross-customer leaks.
     variable part, just before the last user message, never into the cacheable prefix.
   - The chosen sections and why they were chosen (`named_ids`, `keywords` or `fallback`) are logged in the
     request log and in one INFO line, with no account data.
-  - A fixed gateway instruction leads the customer-data block: answer only from the given account facts. If the
-    records lack the answer, say so; never guess a status, amount or date.
+  - A fixed gateway instruction leads the customer-data block: answer only from the given account facts; never
+    guess a status, amount or date. Whether something is on the account is decided in code, never by the model
+    (revised during apply, 2026-12-27).
 - **Fixed answers, no LLM call, zero projected cost:**
-  - "please sign in to see your account details": a request classified live (by the classifier or the
+  - "please sign in to see your account details": a live request that names an order, refund or invoice id (the
     identifier rule) with no verified customer;
   - "I can't find that on your account": a named id that is not on the customer's account;
+  - "I don't see any refunds on your account" (naming the kinds): a question without ids whose asked kinds all
+    have no records (added during apply, 2026-12-27);
   - a fixed apology when `AccountService` raises or exceeds `ACCOUNT_LOOKUP_TIMEOUT_S`. This also increments
     `account_lookup_errors_total`.
 
   Each comes as a normal `chat.completion`, or as SSE chunks when streaming. Its row has route `fixed`, zero
   tokens and a projected cost of 0.
-- **Fail-safe and non-English live requests without a customer** are still answered by the model, as today. They
-  now carry a fixed instruction that forbids stating any specific order, refund, payment, invoice or account fact
-  and suggests signing in for account questions. A broken classifier therefore never turns every answer into
-  "please sign in".
+- **Classified, fail-safe and non-English live requests without a customer** are still answered by the model, as
+  today. They now carry a fixed instruction that forbids stating any specific order, refund, payment, invoice or
+  account fact and suggests signing in for account questions. A broken classifier therefore never turns every
+  answer into "please sign in". Classified requests were moved here during apply (2026-12-27): the classifier
+  flags 42% of static validation questions live, which would have given those the sign-in text.
 - **Never cached, never logged.** The live path never reads or writes a response cache: the existing `CacheGate`
   covers answers from the model, and fixed answers never reach a cache. Account data and customer ids never
   appear in logs or in the request log. A row holds `customer_hash`, an HMAC-SHA256 of the tenant and customer id
-  under `CUSTOMER_ID_HASH_SALT`, plus `account_outcome` (`answered`, `signed_out`, `sign_in`, `not_found`, `unavailable`). A
+  under `CUSTOMER_ID_HASH_SALT`, plus `account_outcome` (`answered`, `signed_out`, `sign_in`, `not_found`, `no_records`, `unavailable`). A
   customer-signature rejection also gets a row: route `fixed`, status `refused`, cost 0.
 - **Eval, no judge.** 100 deterministic live questions over seeded mock customers, split into 50 dev and 50
   test. No customer and no question template is in both splits, and each split includes questions that match no
@@ -71,8 +75,8 @@ data. This change adds both, and an eval that proves zero cross-customer leaks.
 - **Minimal eval runner.** `tokensaver.evals.run`, which `make eval-fast` already calls but which does not exist
   yet, gets only the `pr` suite. Live queries are signed as seeded customers. Fixed answers are reported on their
   own rows and never counted as cache hits or cost savings: a $0 sign-in answer must not inflate the savings.
-- **BREAKING (behaviour):** a request classified live with no verified customer now gets the sign-in answer
-  instead of a model answer. A request with partial or wrong customer headers now gets 401.
+- **BREAKING (behaviour):** a live request naming an order, refund or invoice id with no verified customer now
+  gets the sign-in answer instead of a model answer. A request with partial or wrong customer headers now gets 401.
 
 ## Capabilities
 
@@ -91,9 +95,9 @@ data. This change adds both, and an eval that proves zero cross-customer leaks.
 
 ### Modified Capabilities
 
-- `live-data-bypass`: "Live requests bypass response caches" now covers fixed answers. Its live scenario needs a
-  verified customer, because a classified-live request without one now gets the fixed sign-in answer instead of
-  a provider answer.
+- `live-data-bypass`: "Live requests bypass response caches" now covers fixed answers. Its fixed-answer scenario
+  uses a request naming an id, which without a customer now gets the fixed sign-in answer instead of a provider
+  answer.
 - `cost-accounting`: adds the `fixed` route (no provider call, zero tokens, projected cost 0) and the
   `account_outcome` and `customer_hash` columns of the request log.
 

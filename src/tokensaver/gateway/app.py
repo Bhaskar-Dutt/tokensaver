@@ -16,6 +16,8 @@ from redis.asyncio import Redis
 
 from tokensaver.accounting.prices import PriceTable
 from tokensaver.accounting.store import PostgresUsageStore, UsageStore
+from tokensaver.accounts import AccountService, MockAccountService
+from tokensaver.accounts.selection import load_record_keywords
 from tokensaver.cache import CacheGate, ResponseCache
 from tokensaver.classifier.live_data import (
     Classifier,
@@ -37,6 +39,7 @@ from tokensaver.gateway.health import (
 )
 from tokensaver.gateway.request_context import RequestContextMiddleware
 from tokensaver.gateway.services import Services, get_services, utc_now
+from tokensaver.identity.secrets import SecretCipher
 from tokensaver.prompting import (
     PromptCacheMetrics,
     PromptCacheProjector,
@@ -79,6 +82,7 @@ def create_app(
     encoder: SharedEncoder | None = None,
     live_data: Classifier | None = None,
     response_cache: ResponseCache | None = None,
+    account_service: AccountService | None = None,
 ) -> FastAPI:
     """Build the gateway. Anything not passed in is created when the app starts.
 
@@ -92,10 +96,18 @@ def create_app(
     classifier are built in the lifespan unless passed in, and the classifier is warmed up through
     the request path; none of this ever stops the gateway from starting (it fails safe).
     The response cache defaults to `NullResponseCache`; it always sits behind a `CacheGate`.
+    The account service defaults to the seeded `MockAccountService`; the record-keywords file is
+    read here, so a bad one stops the gateway (add-live-account-context).
     """
     settings = settings if settings is not None else get_settings()
     prices = PriceTable.load(settings.prices_file, settings.price_profile)
     prices.price_for(settings.large_model)  # no projected cost, no gateway
+    # Settings already refused signing without its two secrets; the CLI may set the key alone.
+    key = settings.encryption_key()
+    signing_cipher = SecretCipher(key) if key is not None else None
+    salt = settings.customer_id_hash_salt
+    hash_salt = salt.get_secret_value().encode() if salt is not None else None
+    record_keywords = load_record_keywords(settings.live_account_records_file)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -163,9 +175,17 @@ def create_app(
                 prompt_cache_metrics=cache_metrics,
                 live_data=classifier,
                 response_cache=CacheGate(response_cache),
+                accounts=account_service
+                or MockAccountService(
+                    settings.account_service_seed,
+                    customers=settings.account_service_customers,
+                ),
+                record_keywords=record_keywords,
                 encoder=shared_encoder,
                 live_data_metrics=live_metrics,
                 clock=now,
+                signing_cipher=signing_cipher,
+                customer_hash_salt=hash_salt,
             )
             yield
 
