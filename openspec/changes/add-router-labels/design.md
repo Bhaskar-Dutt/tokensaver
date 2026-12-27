@@ -1,0 +1,103 @@
+# Design
+
+## Context
+
+See proposal.md for the motivation. What shapes the approach:
+
+- Without a customer, `plan_live_answer` sends a live question to the model with `NO_ACCOUNT_FACTS_INSTRUCTION`, or
+  answers "please sign in" itself when the question names an id.
+- The live-data classifier calls 56% of Bitext train and 61% of Bitext validation queries live, and about half of Arena
+  (measured with the committed model, rules included). Half the labels therefore depend on that instruction.
+- Every split query already has a cached embedding, so the live decision needs no model load.
+- Local Ollama is 0.40.22. `llama3.2:1b` is Q8_0 (digest `baf6a787fdff...`), `llama3.2:3b` Q4_K_M (`a80c4f17acd5...`).
+- No GitHub remote exists yet, so Colab cannot clone the repo.
+
+## Goals / Non-Goals
+
+**Goals:** labels made with the gateway's own models and prompts, that can be rebuilt, checked and resumed.
+
+**Non-Goals:** any routing decision, and speed beyond fitting in free Colab sessions.
+
+## Decisions
+
+### 1. The pool
+| Split | Bitext | Arena | Total |
+|---|---|---|---|
+| train | 933 | 467 | 1,400 |
+| validation | 200 | 100 | 300 |
+| test | 200 | 100 | 300 |
+
+- The 2:1 mix matches the replay set. One row per cluster, so near-duplicates do not spend labels.
+- **Uneven intents.** Many order questions name an id, and those are left out. Then `cancel_order` has 2 usable train
+  clusters and `track_order` 3 in validation. Each intent gets an equal share or all it has, and the rest is spread over
+  the others. The export prints the counts. *Alternative:* several rows per cluster. Rejected: near-identical questions
+  add no information.
+- Rows are picked by a seeded hash of the query id, so the order of the files does not matter.
+
+### 2. Building the gateway's prompts
+- For each candidate the export runs the committed rules and classifier on the cached vector, then the real
+  `plan_live_answer` (no customer) and `build_layout`. Reusing them keeps labels and gateway from drifting apart.
+- Bitext rows also get a short support system prompt from `config/router_labelling.yaml`, standing in for the
+  chatbot's own. Arena rows get none.
+- The pool records the classifier file's hash. If the classifier is retrained, a row's instruction may no longer match
+  the gateway's; the hash makes that visible.
+
+### 3. One labelling script, used by the notebook
+- `scripts/judge_and_label.py` is a single file that imports nothing from `tokensaver`. The user uploads it with the
+  pool to a Drive folder. The notebook installs packages, mounts Drive, starts Ollama and calls it.
+- That meets the rule that notebook logic also lives in `scripts/`, without two copies, and pytest can cover it with fakes.
+- *Alternative:* logic in cells. Rejected: untestable.
+
+### 4. Ollama in Colab
+- The notebook installs the Ollama version the pool names, pulls both tags and compares `/api/tags` digests with the
+  pool's. The export read those from the Mac's Ollama, which lists models without loading them.
+- Requests go to `/v1/chat/completions` with temperature 0, a fixed seed and `MAX_OUTPUT_TOKENS`, so the token counts are
+  the ones the gateway would log.
+- All small answers come first, then all large ones, then Ollama is stopped to free the GPU for the judge.
+- A T4 and an M2 can still differ in a few greedy tokens. The weights are the same, which is what matters here.
+- *Alternative:* Hugging Face weights in float16. Rejected in review: a different quantisation from the gateway's.
+
+### 5. The judge
+- Qwen2.5-7B-Instruct through transformers with bitsandbytes 4-bit, greedy, in float16 (the T4 has no bfloat16), at a
+  commit pinned in `config/router_labelling.yaml`. The commit goes into the results.
+- It sees the whole prompt. Without the no-account-facts instruction it would reward an answer that invents an order
+  status over one that asks the customer to sign in.
+- Every pair is judged in both orders. The first comes from `sha256(seed, query_id)`, so it does not depend on batches or
+  resuming.
+- **The label is 0 when either verdict prefers large, else 1.** Small once and tie once is still "as good". Small once and
+  large once is 0: a wrong 0 costs a little money, a wrong 1 costs answer quality.
+- **Labels are derived at import only.** The notebook saves both raw verdicts and the order, so the rule can change without
+  a new Colab run. Pairs whose two verdicts name different winners are the position-bias figure, whatever their label.
+- *Alternative:* one random order per pair. Rejected in review: position bias would stay in the labels as noise.
+
+### 6. Checkpoints are the cache
+- Each response is a record of key, model, prompt hash, text and token counts. Records are written to Drive in part files
+  of 200, under a temporary name and then renamed. Colab's own disk is lost on a disconnect.
+- On start, all readable parts are loaded and only missing keys are generated. So one mechanism gives resume, reuse
+  across pools and the project's rule that no generation is repeated.
+- The import merges the records into one Parquet file in `data/llm_cache/router/`, not about 8,000 small JSON files.
+
+### 7. Sealed test labels
+- The import has to handle test labels to validate them, but it writes them to their own file and prints only pass or
+  fail for them. If too many test verdicts are invalid, the error says so without giving labels.
+- The raw results and the cache hold them too. `CLAUDE.md` gets the rule: only the router report opens test labels, once.
+  `add-model-router` enforces "once" with a recorded result, like the live-account test gate.
+
+### 8. Memory and time
+- **Mac:** the pool export reads cached vectors and three Parquet files, well under the 2 GB limit, and loads no model.
+  Neither Ollama model runs on the Mac in this change.
+- **Colab:** one model on the GPU at a time. The time per stage is unknown until the 40-row trial (task 2.4).
+
+## Risks / Trade-offs
+
+- [Colab gives no GPU, or disconnects] → At most 200 responses are lost, and a later session continues.
+- [Ollama changes what a tag points to] → The digest check stops the run. The fix is a new pull on the Mac and a new pool.
+- [A 7B judge with no shop facts rewards plausible answers] → The disagreement rate and 50 human verdicts are reported before
+  any router is trained.
+- [300 validation and 300 test rows are few] → One row is a third of a point. `add-model-router` must report ranges.
+- [A few intents are thin] → The report and the export print the counts per intent.
+- [Labels are not in git] → Keep the Drive folder. Rebuilding the results from it generates nothing.
+
+## Migration Plan
+
+No database, API or gateway change. To undo, delete the new files.

@@ -14,7 +14,8 @@ context: |
     no local fine-tuning. GPU work goes in a Colab notebook in notebooks/ with the same logic
     kept as a script in scripts/.
   - Tune only on validation data. Test splits and data/processed/replay_test.parquet are read
-    only by `make final-eval`.
+    only by `make final-eval`. Narrow exception: add-router-labels may export and label test-split queries but evaluates
+    nothing on them; only the router report of add-model-router reads those labels, once. Never the replay set.
   - Secrets and model names come from settings (.env via pydantic-settings), never from code.
 
 rules:
