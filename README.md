@@ -504,6 +504,33 @@ manifest and the prepared data match the fingerprints in the card. Any mismatch 
 overwritten. `uv run python scripts/prepare_datasets.py split --verify-rebuild` also recomputes the splits and
 fails if they disagree with the manifest.
 
+## Router labels
+
+The model router (next change, `add-model-router`) must learn which questions the small model answers as well as the
+large one. These steps make the labels, for free (`add-router-labels`):
+
+1. **Mac:** `make router-pool`. It needs Ollama running with both models pulled, but loads neither. It writes 2,000
+   queries (1,400 train, 300 validation, 300 test; never the replay set) to `data/processed/router_pool.parquet`, with the
+   exact messages the gateway would send without a signed-in customer, and both Ollama digests. Questions the gateway
+   answers itself are left out.
+2. **Google Drive:** make a folder `tokensaver-router` and upload `data/processed/router_pool.parquet` and
+   `scripts/judge_and_label.py`.
+3. **Colab:** open `notebooks/judge_and_label.ipynb`, choose a T4 GPU and run the cells in order. Ollama answers with the
+   gateway's own model tags; a different digest stops the run. Then `JUDGE_MODEL` judges every pair twice, with the answer
+   order swapped. The first run is a trial of 40 rows.
+4. **After a disconnect:** run all cells again. Responses are saved to Drive every 200, and only missing ones are made.
+5. **Mac:** download the Drive folder `labels` (`router_results.parquet` and `parts/`) into `data/raw/router/`, then run
+   `make router-import`. It checks everything before it writes anything.
+6. **Reviewer:** fill in `your_verdict` (A, B or TIE) for the 50 rows of `evals/datasets/router_human_labels.csv`, all from
+   train and validation. Then run `make router-label-report`, which writes `evals/reports/router_labels.md`.
+
+A label is 1 when neither judgement prefers the large answer (small twice, small and tie, or tie twice), and 0 when at
+least one does. The share of pairs whose two judgements name different winners is the position-bias figure. Colab saves
+only the raw verdicts and the import derives the labels, so a changed rule needs no new Colab run. Test labels are sealed in
+`data/processed/router_labels_test.parquet`: nothing here evaluates on them, and only the router report of
+`add-model-router` reads them, once. The prompts and seeds are in `config/router_labelling.yaml`. Labels and responses are
+not in git, so keep the Drive folder.
+
 ## Configuration
 
 All settings come from `.env` (see `.env.example`).
@@ -552,6 +579,8 @@ make data-bitext  # download the Bitext dataset at its pinned revision into data
 make data         # all datasets: pinned downloads, prepare, embed, split (SEED ?= 42); see Datasets
 make data-live-vocabulary / data-live-synthetic / train-live-data / eval-live-data
                   # the live-data classifier; see Live-data bypass
+make router-pool / router-import / router-label-report
+                  # the model router's labels; see Router labels
 make eval-fast    # the PR eval suite: the mocked live-account dev eval (no Ollama, PostgreSQL or Redis)
 make eval-live-account-test  # the read-once live-account test gate (needs Ollama); see Live account answers
 make bench-prompt-cache  # 50 streaming requests through the running gateway (`make run`):

@@ -1,0 +1,202 @@
+"""add-router-labels, task group 2: answering, judging and checkpoints, with fake models. No torch, no Ollama."""
+
+import json
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+import pyarrow.parquet as pq
+import pytest
+
+from scripts import judge_and_label as jl
+from tests.router_fakes import SETTINGS, FakeBackend, make_pool, pool_rows, prefer
+
+
+def results(path: Path) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = pq.read_table(path).to_pylist()
+    return rows
+
+
+def test_labelling_settings_travel_with_the_pool(tmp_path: Path) -> None:
+    pool = make_pool(tmp_path / "pool.parquet", pool_rows(3))
+    backend = FakeBackend()
+    out = jl.label_pool(pool, tmp_path / "out", backend)
+    assert set(backend.started) == {"test:small", "test:large", "test/judge"}
+    recorded = json.loads(pq.read_schema(out).metadata[b"router_results"])["settings"]
+    assert recorded["small"] == SETTINGS["small"]
+    assert recorded["large"] == SETTINGS["large"]
+    assert recorded["judge"]["model"] == "test/judge"
+
+
+def test_the_judge_never_learns_which_model_answered(tmp_path: Path) -> None:
+    messages = [
+        {"role": "system", "content": "No account records are available."},
+        {"role": "user", "content": "Where is my {answer_b} order?"},
+    ]
+    one = jl.judge_messages(SETTINGS["judge"], messages, "first text", "second text")
+    two = jl.judge_messages(SETTINGS["judge"], messages, "second text", "first text")
+    for prompt in (one, two):
+        text = json.dumps(prompt)
+        assert "No account records are available." in text
+        assert "Where is my {answer_b} order?" in text
+        assert "first text" in text and "second text" in text
+        for hidden in ("test:small", "test:large", "small", "large", "route"):
+            assert hidden not in text
+    swapped = (
+        one[1]["content"]
+        .replace("first text", "x")
+        .replace("second text", "first text")
+    )
+    assert swapped.replace("x</a>", "second text</a>") == two[1]["content"]
+
+
+def test_the_answer_order_is_random_and_reproducible() -> None:
+    ids = [row["query_id"] for row in pool_rows(2000)]
+    draws = [[jl.small_goes_first(43, q) for q in ids] for _ in range(2)]
+    assert draws[0] == draws[1]
+    assert 0.45 <= sum(draws[0]) / len(ids) <= 0.55
+    assert [jl.small_goes_first(44, q) for q in ids] != draws[0]
+
+
+def test_both_raw_verdicts_are_saved_and_no_label(tmp_path: Path) -> None:
+    pool = make_pool(tmp_path / "pool.parquet", pool_rows(1))
+    replies = iter(["A", "both are fine"])
+    out = jl.label_pool(
+        pool, tmp_path / "out", FakeBackend(lambda prompt: next(replies))
+    )
+    (row,) = results(out)
+    assert (row["verdict_1"], row["verdict_2"]) == ("A", "both are fine")
+    assert isinstance(row["small_first"], bool)
+    assert not {"label", "winner_1", "winner_2"} & set(row)
+
+
+def test_an_interrupted_run_loses_at_most_200_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pool = make_pool(tmp_path / "pool.parquet", pool_rows(500))
+    whole = jl.label_pool(pool, tmp_path / "whole", FakeBackend())
+
+    out = tmp_path / "cut"
+    with monkeypatch.context() as lost:
+        # A lost Colab session runs no cleanup: only full part files reach Drive.
+        save = jl.Store.save
+        lost.setattr(
+            jl.Store, "save", lambda s: save(s) if len(s._unsaved) >= 200 else None
+        )
+        with pytest.raises(KeyboardInterrupt):
+            jl.label_pool(pool, out, FakeBackend(stop_after=450))
+
+    resumed = FakeBackend()
+    again = jl.label_pool(pool, out, resumed)
+    small = [m[-1]["content"] for model, m in resumed.prompts if model == "test:small"]
+    assert small == [f"question {i:04d}" for i in range(400, 500)]
+    assert again.read_bytes() == whole.read_bytes()
+
+
+def test_a_half_written_checkpoint_is_ignored(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pool = make_pool(tmp_path / "pool.parquet", pool_rows(300))
+    out = tmp_path / "out"
+    whole = jl.label_pool(pool, out, FakeBackend()).read_bytes()
+    parts = sorted((out / "parts").glob("part-*.parquet"))
+    parts[-1].write_bytes(parts[-1].read_bytes()[:100])
+
+    resumed = FakeBackend()
+    assert jl.label_pool(pool, out, resumed).read_bytes() == whole
+    assert len(resumed.prompts) == 100  # the cut file held the last 100 judgements
+    assert f"{parts[-1].name} is unreadable" in capsys.readouterr().out
+
+
+def test_a_changed_prompt_is_generated_again(tmp_path: Path) -> None:
+    rows = pool_rows(50)
+    out = tmp_path / "out"
+    jl.label_pool(make_pool(tmp_path / "one.parquet", rows), out, FakeBackend())
+    for row in rows[:10]:
+        row["messages"] = row["messages"].replace("question", "changed question")
+    second = FakeBackend()
+    jl.label_pool(make_pool(tmp_path / "two.parquet", rows), out, second)
+    assert Counter(model for model, _ in second.prompts) == {
+        "test:small": 10,
+        "test:large": 10,
+        "test/judge": 20,
+    }
+
+
+def test_the_results_hold_answers_raw_verdicts_seeds_and_digests(
+    tmp_path: Path,
+) -> None:
+    pool = make_pool(tmp_path / "pool.parquet", pool_rows(5))
+    out = jl.label_pool(pool, tmp_path / "out", FakeBackend(prefer("small")))
+    rows = results(out)
+    assert [r["query_id"] for r in rows] == [f"q-{i:04d}" for i in range(5)]
+    first = rows[0]
+    assert first["small_answer"] == "small answer to question 0000"
+    assert first["large_answer"] == "large answer to question 0000"
+    tokens = (
+        "small_input_tokens",
+        "small_output_tokens",
+        "large_input_tokens",
+        "large_output_tokens",
+    )
+    assert [first[k] for k in tokens] == [10, 20, 10, 30]
+    assert {first["verdict_1"], first["verdict_2"]} == {"A", "B"}
+    assert (first["order_seed"], first["generation_seed"]) == (43, 42)
+    metadata = json.loads(pq.read_schema(out).metadata[b"router_results"])
+    assert metadata["pool_sha256"] == jl.sha256_file(pool)
+    settings = metadata["settings"]
+    assert settings["small"]["digest"] == "a" * 64
+    assert settings["large"]["digest"] == "b" * 64
+    assert settings["judge"]["revision"] == "c" * 40
+
+
+def test_a_different_model_digest_stops_labelling(tmp_path: Path) -> None:
+    settings = {**SETTINGS, "large": {"model": "test:large", "digest": "a80c"}}
+    asked = []
+
+    def fetch(url: str, body: dict[str, Any] | None) -> dict[str, Any]:
+        asked.append(url)
+        return {
+            "models": [
+                {"name": "test:small", "digest": SETTINGS["small"]["digest"]},
+                {"name": "test:large", "digest": "b91d"},
+            ]
+        }
+
+    with pytest.raises(jl.LabellingError, match="test:large.*a80c.*b91d"):
+        jl.check_digests(settings, "http://o", fetch)
+    assert asked == ["http://o/api/tags"]  # nothing was generated
+
+
+def test_ollama_is_asked_like_the_gateway_asks_it() -> None:
+    bodies = []
+
+    def fetch(url: str, body: dict[str, Any] | None) -> dict[str, Any]:
+        assert url == "http://o/v1/chat/completions"
+        bodies.append(body)
+        return {
+            "choices": [{"message": {"content": "hi"}}],
+            "usage": {"prompt_tokens": 7, "completion_tokens": 3},
+        }
+
+    generator = jl.OllamaGenerator("test:small", "d", "http://o", 2, fetch)
+    messages = [{"role": "user", "content": "hello"}]
+    assert generator.generate([messages], SETTINGS["answer_params"]) == [
+        jl.Reply("hi", 7, 3)
+    ]
+    assert bodies == [
+        {
+            "model": "test:small",
+            "messages": messages,
+            "temperature": 0,
+            "seed": 42,
+            "max_tokens": 256,
+        }
+    ]
+
+
+def test_the_notebook_names_no_model() -> None:
+    text = Path("notebooks/judge_and_label.ipynb").read_text(encoding="utf-8")
+    assert json.loads(text)["nbformat"] == 4
+    for name in ("llama3", "Qwen", "qwen", "a80c", "baf6"):
+        assert name not in text

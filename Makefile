@@ -1,4 +1,4 @@
-.PHONY: up up-obs down run db-migrate test test-ollama lint okf-validate data-bitext data data-live-vocabulary data-live-synthetic train-live-data eval-live-data bench-prompt-cache eval-fast eval-live-account-test eval-nightly eval-import final-eval
+.PHONY: up up-obs down run db-migrate test test-ollama lint okf-validate data-bitext data data-live-vocabulary data-live-synthetic train-live-data eval-live-data bench-prompt-cache router-pool router-import router-label-report eval-fast eval-live-account-test eval-nightly eval-import final-eval
 
 up:
 	docker compose up -d
@@ -56,6 +56,17 @@ train-live-data:
 
 eval-live-data:
 	uv run python scripts/eval_live_data.py
+
+# Labels for the model router (add-router-labels): export the query pool (needs Ollama running, loads no model), label it
+# in Colab with notebooks/judge_and_label.ipynb, then import and report.
+router-pool:
+	uv run python scripts/export_router_pool.py
+
+router-import:
+	uv run python scripts/import_labels.py
+
+router-label-report:
+	uv run python scripts/report_router_labels.py
 
 eval-fast:
 	uv run python -m tokensaver.evals.run --suite pr

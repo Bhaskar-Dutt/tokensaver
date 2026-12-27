@@ -1,0 +1,553 @@
+"""Answer the router's query pool with both Ollama models, then judge every pair blind in both orders (add-router-labels).
+
+Runs in Colab, started by notebooks/judge_and_label.ipynb:
+
+    python judge_and_label.py --pool router_pool.parquet --out <Google Drive folder>
+
+This file stands alone: it imports nothing from the repository, so Colab needs only it and the pool. The models, their
+digests, the prompts and the seeds all come from the pool file.
+
+Every response is a record keyed by a hash of (model, version, prompt, params). Records are saved in part files of 200, so
+a disconnect loses at most 200 responses, and a new run generates only what is missing. The parts are also the response
+cache that `make router-import` copies into data/llm_cache/.
+
+It saves both raw verdicts of every pair and which answer was A first; `make router-import` derives the labels from them.
+It prints progress only, never an answer or a verdict: some rows are test queries.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+CHECKPOINT_EVERY = 200
+POOL_METADATA = b"router_labelling"
+RESULTS_METADATA = b"router_results"
+RESULTS_FILE = "router_results.parquet"
+PARTS_DIR = "parts"
+
+Messages = list[dict[str, Any]]
+
+
+class LabellingError(RuntimeError):
+    """Labelling cannot go on; finished responses are kept."""
+
+
+# --- Responses and their checkpoints ------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Reply:
+    text: str
+    input_tokens: int
+    output_tokens: int
+
+
+class Generator(Protocol):
+    model: str
+    version: str  # the Ollama digest or the Hugging Face commit
+    batch_size: int
+
+    def generate(
+        self, prompts: Sequence[Messages], params: Mapping[str, Any]
+    ) -> list[Reply]: ...
+
+
+@dataclass(frozen=True)
+class Record:
+    key: str
+    model: str
+    version: str
+    messages: str  # JSON
+    params: str  # JSON
+    response: str
+    input_tokens: int
+    output_tokens: int
+
+
+RECORD_SCHEMA = pa.schema(
+    [
+        *(
+            pa.field(name, pa.string(), nullable=False)
+            for name in ("key", "model", "version", "messages", "params", "response")
+        ),
+        pa.field("input_tokens", pa.int64(), nullable=False),
+        pa.field("output_tokens", pa.int64(), nullable=False),
+    ]
+)
+
+
+def response_key(
+    model: str, version: str, messages: Messages, params: Mapping[str, Any]
+) -> str:
+    blob = json.dumps(
+        {
+            "model": model,
+            "version": version,
+            "prompt": messages,
+            "params": dict(params),
+        },
+        sort_keys=True,
+    )
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+
+def write_atomic(table: pa.Table, path: Path) -> None:
+    """Written under another name first, so a disconnect never leaves half a file under `path`."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    pq.write_table(table, tmp, compression="zstd")
+    os.replace(tmp, path)
+
+
+class Store:
+    """The records on disk: part files of at most `CHECKPOINT_EVERY`, all read back at the start."""
+
+    def __init__(self, directory: Path) -> None:
+        self.directory = directory
+        self.records: dict[str, Record] = {}
+        self._unsaved: list[Record] = []
+        self._next = 0
+        for path in sorted(directory.glob("part-*.parquet")):
+            self._next = max(self._next, int(path.stem.removeprefix("part-")) + 1)
+            try:
+                rows = pq.read_table(path).to_pylist()
+                records = [Record(**row) for row in rows]
+            except (pa.ArrowException, OSError, TypeError) as exc:
+                print(
+                    f"warning: {path.name} is unreadable ({type(exc).__name__}); its responses are generated again"
+                )
+                continue
+            self.records.update((r.key, r) for r in records)
+
+    def add(self, record: Record) -> None:
+        self.records[record.key] = record
+        self._unsaved.append(record)
+        if len(self._unsaved) >= CHECKPOINT_EVERY:
+            self.save()
+
+    def save(self) -> None:
+        if not self._unsaved:
+            return
+        table = pa.Table.from_pylist(
+            [asdict(r) for r in self._unsaved], schema=RECORD_SCHEMA
+        )
+        write_atomic(table, self.directory / f"part-{self._next:05d}.parquet")
+        self._next += 1
+        self._unsaved = []
+
+
+@dataclass(frozen=True)
+class Model:
+    """Who answers, and with which parameters. The generator is started only if something is missing."""
+
+    name: str
+    version: str
+    params: Mapping[str, Any]
+    start: Callable[[], Generator]
+
+    def key(self, messages: Messages) -> str:
+        return response_key(self.name, self.version, messages, self.params)
+
+
+def generate_missing(
+    stage: str, model: Model, prompts: Iterable[Messages], store: Store
+) -> None:
+    """Generate and save every response not in `store` yet, in the order of `prompts`."""
+    todo: dict[str, Messages] = {}
+    total = 0
+    for messages in prompts:
+        total += 1
+        key = model.key(messages)
+        if key not in store.records:
+            todo.setdefault(key, messages)
+    print(f"{stage}: {total} responses, {len(todo)} to generate", flush=True)
+    if not todo:
+        return
+    generator = model.start()
+    if (generator.model, generator.version) != (model.name, model.version):
+        raise LabellingError(
+            f"{model.name}: expected version {model.version}, but the running model is "
+            f"{generator.model} {generator.version}"
+        )
+    items = list(todo.items())
+    started = time.monotonic()
+    params = json.dumps(dict(model.params), sort_keys=True)
+    for at in range(0, len(items), generator.batch_size):
+        batch = items[at : at + generator.batch_size]
+        replies = generator.generate([m for _, m in batch], model.params)
+        for (key, messages), reply in zip(batch, replies, strict=True):
+            store.add(
+                Record(
+                    key,
+                    model.name,
+                    model.version,
+                    json.dumps(messages, ensure_ascii=False),
+                    params,
+                    reply.text,
+                    reply.input_tokens,
+                    reply.output_tokens,
+                )
+            )
+        done = at + len(batch)
+        if done // CHECKPOINT_EVERY > at // CHECKPOINT_EVERY or done == len(items):
+            print(
+                f"{stage}: {done} of {len(items)} in {time.monotonic() - started:.0f} s",
+                flush=True,
+            )
+    store.save()
+
+
+# --- Judging ------------------------------------------------------------------------------
+
+
+def small_goes_first(seed: int, query_id: str) -> bool:
+    """Whether the small answer is A in the first judgement. The second has the answers swapped."""
+    return hashlib.sha256(f"{seed}/{query_id}".encode()).digest()[0] % 2 == 0
+
+
+def conversation_text(messages: Messages) -> str:
+    return "\n\n".join(f"[{m['role']}]\n{m['content']}" for m in messages)
+
+
+def judge_messages(
+    judge: Mapping[str, Any], messages: Messages, answer_a: str, answer_b: str
+) -> Messages:
+    filled = {
+        "conversation": conversation_text(messages),
+        "answer_a": answer_a,
+        "answer_b": answer_b,
+    }
+    # One pass, so a placeholder inside an answer is left as it is.
+    prompt = re.sub(
+        r"\{(conversation|answer_a|answer_b)\}",
+        lambda match: filled[match[1]],
+        judge["user_prompt"],
+    )
+    return [
+        {"role": "system", "content": judge["system_prompt"]},
+        {"role": "user", "content": prompt},
+    ]
+
+
+# --- The whole run ------------------------------------------------------------------------
+
+RESULT_SCHEMA = pa.schema(
+    [
+        *(
+            pa.field(name, pa.string(), nullable=False)
+            for name in ("query_id", "small_answer", "large_answer")
+        ),
+        *(
+            pa.field(name, pa.int64(), nullable=False)
+            for name in (
+                "small_input_tokens",
+                "small_output_tokens",
+                "large_input_tokens",
+                "large_output_tokens",
+            )
+        ),
+        pa.field("small_first", pa.bool_(), nullable=False),
+        pa.field("verdict_1", pa.string(), nullable=False),
+        pa.field("verdict_2", pa.string(), nullable=False),
+        pa.field("order_seed", pa.int64(), nullable=False),
+        pa.field("generation_seed", pa.int64(), nullable=False),
+        *(
+            pa.field(name, pa.string(), nullable=False)
+            for name in ("small_key", "large_key", "verdict_1_key", "verdict_2_key")
+        ),
+    ]
+)
+
+
+class Backend(Protocol):
+    """Starts the models. Each call may assume that the earlier model is no longer needed."""
+
+    def answerer(self, model: str) -> Generator: ...
+
+    def judge(self, model: str, revision: str) -> Generator: ...
+
+
+def sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def read_pool(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    table = pq.read_table(path)
+    metadata = table.schema.metadata or {}
+    if POOL_METADATA not in metadata:
+        raise LabellingError(f"{path} holds no labelling settings")
+    return table.to_pylist(), json.loads(metadata[POOL_METADATA])
+
+
+def label_pool(
+    pool_path: Path, out_dir: Path, backend: Backend, limit: int | None = None
+) -> Path:
+    """Answer, judge and write the results. Only missing responses are generated."""
+    rows, settings = read_pool(pool_path)
+    rows = rows[:limit]
+    prompts: list[Messages] = [json.loads(row["messages"]) for row in rows]
+    store = Store(out_dir / PARTS_DIR)
+    judge = settings["judge"]
+
+    def answer_model(size: str) -> Model:
+        name = settings[size]["model"]
+        return Model(
+            name,
+            settings[size]["digest"],
+            settings["answer_params"],
+            lambda: backend.answerer(name),
+        )
+
+    small, large = answer_model("small"), answer_model("large")
+    judging = Model(
+        judge["model"],
+        judge["revision"],
+        judge["params"],
+        lambda: backend.judge(judge["model"], judge["revision"]),
+    )
+    try:
+        generate_missing("small answers", small, prompts, store)
+        generate_missing("large answers", large, prompts, store)
+        pairs = []
+        for row, messages in zip(rows, prompts, strict=True):
+            small_text = store.records[small.key(messages)].response
+            large_text = store.records[large.key(messages)].response
+            small_first = small_goes_first(settings["order_seed"], row["query_id"])
+            a_b = judge_messages(judge, messages, small_text, large_text)
+            b_a = judge_messages(judge, messages, large_text, small_text)
+            pairs.append((small_first, *((a_b, b_a) if small_first else (b_a, a_b))))
+        generate_missing("first judgements", judging, (p[1] for p in pairs), store)
+        generate_missing("swapped judgements", judging, (p[2] for p in pairs), store)
+    finally:
+        # A stop on purpose keeps even the responses since the last part file.
+        store.save()
+
+    results = []
+    for row, messages, (small_first, first, second) in zip(
+        rows, prompts, pairs, strict=True
+    ):
+        answers = [store.records[m.key(messages)] for m in (small, large)]
+        verdicts = [store.records[judging.key(m)] for m in (first, second)]
+        results.append(
+            {
+                "query_id": row["query_id"],
+                "small_answer": answers[0].response,
+                "large_answer": answers[1].response,
+                "small_input_tokens": answers[0].input_tokens,
+                "small_output_tokens": answers[0].output_tokens,
+                "large_input_tokens": answers[1].input_tokens,
+                "large_output_tokens": answers[1].output_tokens,
+                "small_first": small_first,
+                "verdict_1": verdicts[0].response,
+                "verdict_2": verdicts[1].response,
+                "order_seed": settings["order_seed"],
+                "generation_seed": settings["answer_params"]["seed"],
+                "small_key": answers[0].key,
+                "large_key": answers[1].key,
+                "verdict_1_key": verdicts[0].key,
+                "verdict_2_key": verdicts[1].key,
+            }
+        )
+    metadata = {
+        RESULTS_METADATA: json.dumps(
+            {"pool_sha256": sha256_file(pool_path), "settings": settings},
+            sort_keys=True,
+        ).encode()
+    }
+    out = out_dir / RESULTS_FILE
+    write_atomic(
+        pa.Table.from_pylist(results, schema=RESULT_SCHEMA.with_metadata(metadata)), out
+    )
+    print(f"{len(results)} rows finished: {out}")
+    return out
+
+
+# --- Ollama -------------------------------------------------------------------------------
+
+Fetch = Callable[[str, dict[str, Any] | None], dict[str, Any]]
+
+
+def http_json(url: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(url, data, {"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=600) as response:
+        result: dict[str, Any] = json.load(response)
+        return result
+
+
+class OllamaGenerator:
+    """The endpoint the gateway calls, so the token counts are the ones it would log."""
+
+    def __init__(
+        self, model: str, version: str, base_url: str, parallel: int, fetch: Fetch
+    ) -> None:
+        self.model = model
+        self.version = version
+        self.batch_size = parallel
+        self._url = f"{base_url}/v1/chat/completions"
+        self._fetch = fetch
+
+    def _one(self, messages: Messages, params: Mapping[str, Any]) -> Reply:
+        body = {"model": self.model, "messages": messages, **params}
+        for attempt in range(3):
+            try:
+                answer = self._fetch(self._url, body)
+                break
+            except (urllib.error.URLError, TimeoutError) as exc:
+                if attempt == 2:
+                    raise LabellingError(f"Ollama failed three times: {exc}") from exc
+                time.sleep(5)
+        usage = answer["usage"]
+        return Reply(
+            answer["choices"][0]["message"]["content"] or "",
+            usage["prompt_tokens"],
+            usage["completion_tokens"],
+        )
+
+    def generate(
+        self, prompts: Sequence[Messages], params: Mapping[str, Any]
+    ) -> list[Reply]:
+        with ThreadPoolExecutor(self.batch_size) as threads:
+            return list(threads.map(lambda m: self._one(m, params), prompts))
+
+
+def check_digests(
+    settings: Mapping[str, Any], base_url: str, fetch: Fetch = http_json
+) -> dict[str, str]:
+    """The digest of both pulled models, after checking that they are the gateway's own."""
+    pulled = {
+        m["name"]: m["digest"] for m in fetch(f"{base_url}/api/tags", None)["models"]
+    }
+    for size in ("small", "large"):
+        name, digest = settings[size]["model"], settings[size]["digest"]
+        if pulled.get(name) != digest:
+            raise LabellingError(
+                f"{name} is not the gateway's model: the pool has digest {digest}, this Ollama has "
+                f"{pulled.get(name, 'no such model')}"
+            )
+    return pulled
+
+
+# --- The judge ----------------------------------------------------------------------------
+
+
+class TransformersJudge:
+    """The judge in 4-bit, answering greedily. Needs a CUDA GPU and bitsandbytes."""
+
+    batch_size = 8
+
+    def __init__(self, model: str, revision: str) -> None:
+        import torch
+        import transformers
+
+        self.model = model
+        self.version = revision
+        self._torch: Any = torch
+        hf: Any = transformers
+        self._tokenizer = hf.AutoTokenizer.from_pretrained(
+            model, revision=revision, padding_side="left"
+        )
+        self._model = hf.AutoModelForCausalLM.from_pretrained(
+            model,
+            revision=revision,
+            device_map={"": 0},
+            quantization_config=hf.BitsAndBytesConfig(
+                load_in_4bit=True,
+                bnb_4bit_quant_type="nf4",
+                bnb_4bit_compute_dtype=torch.float16,  # the T4 has no bfloat16
+            ),
+        )
+
+    def generate(
+        self, prompts: Sequence[Messages], params: Mapping[str, Any]
+    ) -> list[Reply]:
+        texts = [
+            self._tokenizer.apply_chat_template(
+                m, tokenize=False, add_generation_prompt=True
+            )
+            for m in prompts
+        ]
+        inputs = self._tokenizer(
+            texts, return_tensors="pt", padding=True, add_special_tokens=False
+        ).to("cuda")
+        with self._torch.inference_mode():
+            output = self._model.generate(
+                **inputs,
+                do_sample=False,
+                temperature=None,
+                top_p=None,
+                top_k=None,
+                max_new_tokens=params["max_tokens"],
+                pad_token_id=self._tokenizer.pad_token_id,
+            )
+        new = output[:, inputs["input_ids"].shape[1] :]
+        replies = self._tokenizer.batch_decode(new, skip_special_tokens=True)
+        pad = self._tokenizer.pad_token_id
+        return [
+            Reply(text, int(mask.sum()), int((row != pad).sum()))
+            for text, mask, row in zip(
+                replies, inputs["attention_mask"], new, strict=True
+            )
+        ]
+
+
+class ColabBackend:
+    def __init__(self, settings: Mapping[str, Any], base_url: str, parallel: int):
+        self._base_url = base_url
+        self._parallel = parallel
+        self._digests = check_digests(settings, base_url)
+
+    def answerer(self, model: str) -> Generator:
+        return OllamaGenerator(
+            model, self._digests[model], self._base_url, self._parallel, http_json
+        )
+
+    def judge(self, model: str, revision: str) -> Generator:
+        # Free the GPU: the judge and an Ollama model do not both have to fit.
+        loaded = http_json(f"{self._base_url}/api/ps")["models"]
+        for entry in loaded:
+            http_json(
+                f"{self._base_url}/api/generate",
+                {"model": entry["name"], "keep_alive": 0},
+            )
+        return TransformersJudge(model, revision)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Answer and judge the router's query pool."
+    )
+    parser.add_argument("--pool", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--ollama", default="http://localhost:11434")
+    parser.add_argument(
+        "--parallel", type=int, default=4, help="Ollama requests at a time"
+    )
+    parser.add_argument("--limit", type=int, help="only the first N rows (a trial)")
+    args = parser.parse_args(argv)
+    try:
+        _, settings = read_pool(args.pool)
+        backend = ColabBackend(settings, args.ollama, args.parallel)
+        label_pool(args.pool, args.out, backend, args.limit)
+    except LabellingError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

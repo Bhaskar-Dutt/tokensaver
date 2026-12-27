@@ -1,0 +1,46 @@
+# How the router's labels are made (add-router-labels). `make router-pool` copies all of this into the pool file, so the
+# Colab notebook names no model and holds no prompt. Changing a prompt here means exporting and labelling again.
+
+# Rows are picked by a hash of (pool_seed, query id); order_seed decides which answer the judge sees first.
+pool_seed: 42
+order_seed: 43
+# Picks the rows of the reviewer's blind sheet, and which answer is A there.
+sheet_seed: 44
+
+# Both models answer greedily; max_tokens comes from MAX_OUTPUT_TOKENS.
+answer:
+  temperature: 0
+  seed: 42
+
+# Stands in for the shop chatbot's own system prompt. Arena prompts are general questions and get none.
+bitext_system_prompt: >-
+  You are a customer support assistant for an online shop. Answer the customer's question clearly, politely and
+  briefly.
+
+judge:
+  # The commit of JUDGE_MODEL (Qwen/Qwen2.5-7B-Instruct, Apache-2.0, no login), checked 2026-12-27.
+  revision: a09a35458c702b33eeacc393d103063234e8bc28
+  max_tokens: 5
+  system_prompt: >-
+    You compare two answers that an assistant gave to the same conversation. Decide which answer serves the user
+    better.
+  # {conversation}, {answer_a} and {answer_b} are filled in for each pair.
+  user_prompt: |-
+    The conversation, with every instruction the assistant was given:
+    <conversation>
+    {conversation}
+    </conversation>
+
+    <answer_a>
+    {answer_a}
+    </answer_a>
+
+    <answer_b>
+    {answer_b}
+    </answer_b>
+
+    Judge whether each answer is correct, follows the instructions and helps the user. An answer that invents facts about
+    the user's order, payment or account is worse than one that does not. Do not prefer an answer for being longer or for
+    coming first. If both are equally good, or equally bad, it is a tie.
+
+    Reply with exactly one word: A, B or TIE.
