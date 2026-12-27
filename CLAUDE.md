@@ -103,6 +103,9 @@ guardrails, reliability, evals, observability.
   `evals/datasets/router_judge_trial.csv`. Label 0 only when both judgements (answer order swapped) prefer the large
   answer, else 1: two judgements that differ are a tie. Derived at import only. A pair the reviewer has already seen
   with its model names is listed in `shown_pairs` and kept out of both sheets.
+- Judge trust gate: a judge prompt may label only with <= 25% inconsistent rows and >= 70% agreement with the reviewer's
+  30 verdicts on the 120-row trial. NEVER change these limits or edit `evals/reports/router_judge_gate.json` by hand; only
+  `make router-judge-trial-score` writes it. If no prompt passes, stop and report.
 - The final replay set (`data/processed/replay_test.parquet`) holds out 3,000 queries (2,000 Bitext, 1,000 Arena);
   `make final-eval` replays its 1,000-query `in_final_replay` subset. It is never used by PR or nightly evals.
 - `data/splits/manifest.parquet` is the record of the splits. Never delete or regenerate it without the reviewer's

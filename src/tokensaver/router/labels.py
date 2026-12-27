@@ -21,6 +21,7 @@ import pyarrow.parquet as pq
 
 from tokensaver.data.pipeline import write_parquet_atomic
 from tokensaver.data.revisions import sha256_file
+from tokensaver.router.gate import check_gate
 from tokensaver.router.pool import read_settings
 from tokensaver.router.settings import LabelSettings
 
@@ -367,10 +368,12 @@ def import_labels(
     cache_dir: Path,
     sheet: Path,
     sheet_seed: int,
+    gate: Path,
     exclude: Collection[str] = (),
 ) -> Imported:
     """Check everything first, then store the responses, both labels files and the reviewer's sheet."""
     pool, results, labelling = check_results(pool_path, results_path, settings)
+    check_gate(labelling["judge"], gate)
     records = check_records(parts, results)
 
     labels = [
@@ -419,6 +422,10 @@ def _squeezed(text: str) -> str:
     return re.sub(r"\s+", "", text)
 
 
+def same_text(one: str, other: str) -> bool:
+    return _squeezed(one) == _squeezed(other)
+
+
 def human_agreement(
     labels: Sequence[Mapping[str, Any]], sheet: Path, seed: int
 ) -> Agreement:
@@ -435,7 +442,7 @@ def human_agreement(
         label = by_id.get(row["query_id"])
         small_is_a = a_is_small(seed, row["query_id"])
         shown = row["answer_a"] if small_is_a else row["answer_b"]
-        if label is None or _squeezed(shown) != _squeezed(label["small_answer"]):
+        if label is None or not same_text(shown, label["small_answer"]):
             raise LabelError(
                 f"sheet: row {row['query_id']} was judged on other answers than the current labels"
             )

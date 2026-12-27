@@ -153,6 +153,55 @@ generating an answer again. Judging with a prompt the pool does not hold MUST st
 - **WHEN** labelling is asked for prompt `v3`
 - **THEN** it stops with an error naming `v3` and the prompts the pool holds, and generates nothing
 
+### Requirement: Trust gate for judge prompts
+A judge prompt is usable only if, on the 120-row trial, at most 25% of its rows are inconsistent and its label agrees
+with at least 70% of the reviewer's 30 verdicts. A row is inconsistent when its two verdicts name different winners or
+one is invalid; a row without a label does not agree. Only train and validation rows SHALL count.
+
+#### Scenario: A prompt within both limits is usable
+- **GIVEN** 100 trial rows and 30 verdicts of the reviewer
+- **WHEN** prompts with 25 inconsistent rows and 21 agreements, 26 and 30, and 0 and 20 are checked
+- **THEN** only the first is usable
+
+#### Scenario: An invalid verdict counts against the prompt
+- **GIVEN** a row whose two verdicts are both invalid, and which the reviewer judged
+- **WHEN** the prompt is scored
+- **THEN** the row counts as inconsistent and as a disagreement
+
+#### Scenario: The trial is scored without its test rows
+- **GIVEN** a 120-row trial with 18 test rows
+- **WHEN** it is scored
+- **THEN** every prompt's figures are over the other 102 rows
+
+### Requirement: The judge prompt is chosen by the gate
+The scoring SHALL record every prompt's counts with a fingerprint of its judge settings, and choose the usable prompt
+with the higher agreement; between equals, the more consistent one. If no prompt is usable it MUST choose none and exit
+with an error.
+
+#### Scenario: The usable prompt with higher agreement is chosen
+- **GIVEN** a usable prompt with 22 of 30 agreements, and another prompt with more
+- **WHEN** the prompt is chosen
+- **THEN** it is the other one if that is usable, else the first
+- **AND** between two usable prompts with equal agreement it is the more consistent one
+
+#### Scenario: No usable prompt stops the change
+- **GIVEN** one prompt that always picks the first answer, and one that never agrees with the reviewer
+- **WHEN** the trial is scored
+- **THEN** both prompts' figures are reported, none is chosen, and the command exits with an error that says not to start the full run
+
+#### Scenario: An unfinished trial sheet passes no prompt
+- **GIVEN** a trial sheet with 29 of 30 verdicts
+- **WHEN** the trial is scored
+- **THEN** it exits with an error and records nothing
+
+### Requirement: Only a usable prompt's labels are imported
+The import MUST refuse labels whose judge settings are not recorded as usable, and change no file.
+
+#### Scenario: Labels of a prompt that has not passed are refused
+- **GIVEN** no trial record, or one in which the labels' prompt failed a limit, is missing, or had another text
+- **WHEN** the labels are imported
+- **THEN** the import exits with an error naming the trust gate and the prompt, and writes no labels and no sheet
+
 ### Requirement: One model on the GPU at a time
 The judge runs on the same free GPU as the answering models. The labelling step SHALL wait until Ollama has unloaded
 every model before it loads the judge, and SHALL load the judge once for both passes. A model still loaded after the

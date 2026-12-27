@@ -4,7 +4,7 @@
 
 Reads data/raw/router/router_results.parquet and data/raw/router/parts/. Writes the labels to data/processed/ (test labels
 to a sealed file of their own), every response to data/llm_cache/router/, and the reviewer's blind sheet unless it already
-holds a verdict. Nothing about how a test query was judged is printed.
+holds a verdict. Labels made with a judge prompt that has not passed the trust gate are refused. Nothing about how a test query was judged is printed.
 """
 
 import argparse
@@ -22,6 +22,7 @@ from tokensaver.router.labels import (
 from tokensaver.router.settings import DEFAULT_CONFIG, LabelSettings, load_config
 
 SHEET = Path("evals/datasets/router_human_labels.csv")
+GATE = Path("evals/reports/router_judge_gate.json")
 TRIAL_SHEET = Path("evals/datasets/router_judge_trial.csv")
 
 
@@ -35,6 +36,12 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         default=TRIAL_SHEET,
         help="rows the reviewer judged when the judge prompts were compared; they are left out of --sheet",
+    )
+    parser.add_argument(
+        "--gate",
+        type=Path,
+        default=GATE,
+        help="the trust gate's record of the judge prompts",
     )
     args = parser.parse_args(argv)
     raw = args.data_dir / "raw" / "router"
@@ -60,6 +67,7 @@ def main(argv: list[str] | None = None) -> int:
             args.data_dir / "llm_cache" / "router",
             args.sheet,
             config.sheet_seed,
+            args.gate,
             seen,
         )
     except (ValueError, OSError) as exc:

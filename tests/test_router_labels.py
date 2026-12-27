@@ -23,7 +23,7 @@ from tests.router_fakes import (
     pool_rows,
     prefer,
 )
-from tokensaver.router import labels
+from tokensaver.router import gate, labels
 from tokensaver.router.settings import LabelSettings
 
 CONFIG = REPO_ROOT / "config" / "router_labelling.yaml"
@@ -46,6 +46,19 @@ def label_settings() -> LabelSettings:
     )
 
 
+def gate_result(
+    judge: dict[str, Any], inconsistent: int = 0, agreed: int = 30, rows: int = 100
+) -> gate.PromptResult:
+    return gate.PromptResult(
+        version=judge["version"],
+        judge_sha256=gate.judge_fingerprint(judge),
+        rows=rows,
+        inconsistent=inconsistent,
+        judged=30,
+        agreed=agreed,
+    )
+
+
 class Project:
     """A data directory labelled by a fake judge, and the two scripts run on it."""
 
@@ -59,6 +72,8 @@ class Project:
         self.processed.mkdir(parents=True)
         make_pool(self.pool, pool_rows(n, split_of))
         self.results = jl.label_pool(self.pool, self.raw, FakeBackend(judge))
+        self.gate = root / "gate.json"
+        gate.write_record([gate_result(SETTINGS["judge"])], self.gate)
 
     def do_import(
         self, more: list[str] | None = None, shown: Sequence[str] = ()
@@ -77,7 +92,7 @@ class Project:
         return import_script.main(
             [
                 *("--data-dir", str(self.data), "--config", str(config)),
-                *("--sheet", str(self.sheet)),
+                *("--sheet", str(self.sheet), "--gate", str(self.gate)),
                 *(more or []),
             ]
         )
@@ -361,58 +376,151 @@ def test_rows_the_reviewer_has_already_seen_are_left_out(tmp_path: Path) -> None
     assert not {r["query_id"] for r in rows} & set(seen + judged)
 
 
-def test_the_trial_sheet_holds_no_seen_or_test_row(
+class Trial:
+    """The 120-row trial of one project: v1 and v2 judged the same answers."""
+
+    def __init__(self, root: Path, v1: Judge, v2: Judge) -> None:
+        self.project = Project(root)
+        self.dir = root / "trial"
+        self.sheet = root / "trial.csv"
+        self.gate = root / "trial_gate.json"
+        for version, judge in (("v1", v1), ("v2", v2)):
+            out = jl.label_pool(
+                self.project.pool, self.dir, FakeBackend(judge), 120, version
+            )
+            out.rename(self.dir / f"results_{version}.parquet")
+
+    def run(self, action: str) -> int:
+        return compare_script.main(
+            [
+                *(action, "--trial", str(self.dir), "--pool", str(self.project.pool)),
+                *("--config", str(CONFIG), "--sheet", str(self.sheet)),
+                *("--gate", str(self.gate)),
+            ]
+        )
+
+    def judge_sheet(self, verdict: str, rows: int = 30) -> None:
+        """The reviewer gives the first `rows` rows the same verdict."""
+        sheet = labels.read_sheet(self.sheet)
+        for row in sheet[:rows]:
+            row["your_verdict"] = verdict
+        labels.write_rows(sheet, self.sheet)
+
+
+def test_the_trial_sheet_holds_no_seen_or_test_row(tmp_path: Path) -> None:
+    trial = Trial(tmp_path, prefer("small"), prefer("large"))
+    assert trial.run("export") == 0
+    rows = labels.read_sheet(trial.sheet)
+    pool = pq.read_table(trial.project.pool).to_pylist()
+    split = {r["query_id"]: r["split"] for r in pool}
+    assert len(rows) == 30
+    assert {split[r["query_id"]] for r in rows} == {"train", "validation"}
+    assert all(r["your_verdict"] == "" for r in rows)
+    assert "test:" not in trial.sheet.read_text(encoding="utf-8")
+
+    # A pair the reviewer has seen is not drawn.
+    seen = rows[0]["query_id"]
+    _, tuning = compare_script.results_of(trial.project.pool, trial.dir, ["v1"])["v1"]
+    assert seen not in {
+        r["query_id"] for r in labels.blind_rows(tuning, 45, 30, {seen})
+    }
+
+    # The label report's own 50 rows are other rows.
+    assert trial.project.do_import(["--trial-sheet", str(trial.sheet)]) == 0
+    report_rows = labels.read_sheet(trial.project.sheet)
+    assert not {r["query_id"] for r in report_rows} & {r["query_id"] for r in rows}
+
+
+def test_a_prompt_within_both_limits_is_usable() -> None:
+    judge = SETTINGS["judge"]
+    assert gate_result(judge, inconsistent=25, agreed=21).usable
+    assert not gate_result(judge, inconsistent=26, agreed=30).usable
+    assert not gate_result(judge, inconsistent=0, agreed=20).usable
+
+
+def test_an_invalid_verdict_counts_against_the_prompt() -> None:
+    rows: list[dict[str, Any]] = [
+        {"query_id": "a", "w1": "small", "w2": "small", "label": 1},
+        {"query_id": "b", "w1": None, "w2": None, "label": None},
+        {"query_id": "c", "w1": "large", "w2": "tie", "label": 1},
+    ]
+    result = gate.prompt_result(SETTINGS["judge"], rows, {"a": 1, "b": 1, "c": 0})
+    assert (result.rows, result.inconsistent) == (3, 2)
+    assert (result.judged, result.agreed) == (3, 1)
+
+
+def test_the_usable_prompt_with_higher_agreement_is_chosen() -> None:
+    v1, v2 = SETTINGS["judge"], SETTINGS["other_judges"]["v2"]
+    # The higher agreement wins, but only among usable prompts.
+    assert gate.choose([gate_result(v1, 0, 22), gate_result(v2, 20, 25)]) == "v2"
+    assert gate.choose([gate_result(v1, 0, 22), gate_result(v2, 30, 30)]) == "v1"
+    # Equal agreement: the more consistent one.
+    assert gate.choose([gate_result(v1, 20, 25), gate_result(v2, 10, 25)]) == "v2"
+
+
+def test_the_trial_is_scored_without_its_test_rows(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    trial = Trial(tmp_path, prefer("large"), prefer("small"))
+    assert trial.run("export") == 0
+    trial.judge_sheet("TIE")
+    assert trial.run("score") == 0
+    out = capsys.readouterr().out
+    assert "v1: NOT usable" in out
+    assert "Chosen: v2." in out
+    record = gate.GateRecord.model_validate_json(trial.gate.read_text(encoding="utf-8"))
+    assert record.chosen == "v2"
+    assert [(r.rows, r.agreed) for r in record.prompts] == [(102, 0), (102, 30)]
+
+
+def test_no_usable_prompt_stops_the_change(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # v1 always picks the first answer; v2 always prefers large, which the reviewer never does.
+    trial = Trial(tmp_path, lambda prompt: "A", prefer("large"))
+    assert trial.run("export") == 0
+    trial.judge_sheet("TIE")
+    assert trial.run("score") == 1
+    out = capsys.readouterr().out
+    assert "inconsistent 100.0% (102 of 102, limit 25%)" in out
+    assert "agreement 0.0% (0 of 30, at least 70%)" in out
+    assert "No judge prompt passed the trust gate" in out
+    assert json.loads(trial.gate.read_text(encoding="utf-8"))["chosen"] is None
+
+
+def test_an_unfinished_trial_sheet_passes_no_prompt(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    trial = Trial(tmp_path, prefer("small"), prefer("small"))
+    assert trial.run("export") == 0
+    trial.judge_sheet("TIE", rows=29)
+    assert trial.run("score") == 1
+    assert "needs every row judged" in capsys.readouterr().err
+    assert not trial.gate.exists()
+
+
+def test_labels_of_a_prompt_that_has_not_passed_are_refused(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     project = Project(tmp_path)
-    trial = project.raw / "trial"
-    trial.mkdir(parents=True, exist_ok=True)
-    (trial / "results_v1.parquet").write_bytes(project.results.read_bytes())
-    jl.label_pool(
-        project.pool, project.raw, FakeBackend(prefer("large")), judge_prompt="v2"
-    )
-    (trial / "results_v2.parquet").write_bytes(project.results.read_bytes())
-    # The import takes only the pool's own prompt, so v1's results stay in place.
-    project.results.write_bytes((trial / "results_v1.parquet").read_bytes())
-
-    sheet = tmp_path / "trial.csv"
-    assert (
-        compare_script.main(
-            [
-                *("export", "--trial", str(trial), "--pool", str(project.pool)),
-                *("--config", str(CONFIG), "--sheet", str(sheet)),
-            ]
-        )
-        == 0
-    )
-    rows = labels.read_sheet(sheet)
-    split = {r["query_id"]: r["split"] for r in pq.read_table(project.pool).to_pylist()}
-    assert len(rows) == compare_script.TRIAL_ROWS
-    assert {split[r["query_id"]] for r in rows} == {"train", "validation"}
-    assert all(r["your_verdict"] == "" for r in rows)
-    assert "test:" not in sheet.read_text(encoding="utf-8")
-
-    # Scoring reports both prompts against the reviewer's verdicts.
-    judged = [{**r, "your_verdict": "TIE"} for r in rows]
-    labels.write_rows(judged, sheet)
-    argv = [
-        *("score", "--trial", str(trial), "--pool", str(project.pool)),
-        *("--config", str(CONFIG), "--sheet", str(sheet)),
-    ]
-    assert compare_script.main(argv) == 0
-    out = capsys.readouterr().out
-    assert (
-        f"{compare_script.TRIAL_ROWS} of {compare_script.TRIAL_ROWS} rows judged" in out
-    )
-    # v1's judge prefers small, so it agrees with every tie; v2's prefers large twice, so it agrees with none.
-    assert f"100% ({compare_script.TRIAL_ROWS} of {compare_script.TRIAL_ROWS})" in out
-    assert f"0% (0 of {compare_script.TRIAL_ROWS})" in out
-
-    # The label report's own 50 rows are other rows.
-    assert project.do_import(["--trial-sheet", str(sheet)]) == 0
-    assert not {r["query_id"] for r in labels.read_sheet(project.sheet)} & {
-        r["query_id"] for r in rows
-    }
+    judge = SETTINGS["judge"]
+    edited = {**judge, "user_prompt": judge["user_prompt"] + " Be kind."}
+    for results, message in (
+        (None, "no trial record"),
+        ([gate_result(judge, inconsistent=26)], "did not pass"),
+        ([gate_result(judge, agreed=20)], "did not pass"),
+        ([gate_result(SETTINGS["other_judges"]["v2"])], "not in the trial record"),
+        ([gate_result(edited)], "not in the trial record"),
+    ):
+        project.gate.unlink(missing_ok=True)
+        if results is not None:
+            gate.write_record(results, project.gate)
+        assert project.do_import() == 1
+        err = capsys.readouterr().err
+        assert "trust gate: judge prompt v1" in err
+        assert message in err
+        assert not (project.processed / labels.LABELS_FILE).exists()
+        assert not project.sheet.exists()
 
 
 def test_a_sheet_with_human_verdicts_is_never_overwritten(

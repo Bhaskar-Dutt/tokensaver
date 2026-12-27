@@ -521,8 +521,10 @@ large one. These steps make the labels, for free (`add-router-labels`):
    whole pool, and it judges them with both judge prompts.
 4. **Judge prompt (once):** copy the trial's `results_v1.parquet`, `results_v2.parquet` and `parts/` into
    `data/raw/router/trial/`, run `make router-judge-trial-export`, judge the 30 blind pairs in
-   `evals/datasets/router_judge_trial.csv`, and run `make router-judge-trial-score`. Set `judge_prompt` in
-   `config/router_labelling.yaml` to the prompt that agrees with you more, then run `make router-pool` again.
+   `evals/datasets/router_judge_trial.csv`, and run `make router-judge-trial-score`. A prompt is usable only if at most
+   25% of its rows are inconsistent and it agrees with at least 70% of your verdicts. If none is, stop here. Otherwise set
+   `judge_prompt` in `config/router_labelling.yaml` to the chosen one, run `make router-pool` again and upload the new
+   pool. The import refuses labels made with a prompt that has not passed.
 5. **After a disconnect:** run all cells again. Responses are saved to Drive every 200, and only missing ones are made.
 6. **Mac:** download the Drive folder `labels` (`router_results.parquet` and `parts/`) into `data/raw/router/`, then run
    `make router-import`. It checks everything before it writes anything.

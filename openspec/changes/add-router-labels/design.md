@@ -77,6 +77,16 @@ See proposal.md for the motivation. What shapes the approach:
   normal answer and names what counts (correctness, answering the question, safety) and what does not (length, style,
   politeness). Both judge the same 120 answers, and the one that agrees more with 30 blind verdicts of the reviewer's is
   kept. The config holds both by name, so this needs no code change.
+- **A prompt must earn trust before it labels.** It is usable only with at most 25% inconsistent rows and at least 70%
+  agreement with the reviewer's 30 verdicts. Both limits were fixed before the 120-row trial. They are constants in
+  `src/tokensaver/router/gate.py`, not settings. The usable prompt with the higher agreement labels the pool. If neither
+  passes, the change stops, and scoring each answer on its own instead of in pairs is considered.
+- **The import checks the gate again.** `make router-judge-trial-score` writes the counts to
+  `evals/reports/router_judge_gate.json` with a hash of the judge's model, commit, texts and parameters. The import
+  applies the limits to those counts itself, so an edited prompt has not passed.
+- **Limits of the gate.** With 30 verdicts, one verdict is 3.3 points, and the 95% interval at 70% is roughly 52% to 83%.
+  If the reviewer finds the small answer as good in most rows, a judge that nearly always says so also passes 70%, so
+  the score prints both shares next to the agreement.
 - **Labels are derived at import only.** The notebook saves both raw verdicts and the order, so the rule can change without
   a new Colab run. Pairs whose two verdicts name different winners are the position-bias figure, whatever their label.
 - *Alternative:* one random order per pair. Rejected in review: position bias would stay in the labels as noise.

@@ -24,6 +24,9 @@ labels yet. This change produces them, for free, and checks them. `add-model-rou
   the Ollama digests.
 - **Label rule.** 0 only when both verdicts prefer the large answer, else 1. Two verdicts that differ are a pair the
   judge cannot separate, which counts as a tie. Applied at import only, so changing it needs no new Colab run.
+- **Trust gate.** A judge prompt may label only if at most 25% of its trial rows are inconsistent and it agrees with at
+  least 70% of the reviewer's 30 verdicts. The better usable prompt is taken; if none passes, the change stops. The import
+  refuses labels from any other prompt.
 - **Sealed test labels.** They go to a file of their own, and nothing in this change prints or summarises them. The
   router report in `add-model-router` reads them once.
 - **Label report.** `evals/reports/router_labels.md`: label shares, the rate at which the two orders disagree (the

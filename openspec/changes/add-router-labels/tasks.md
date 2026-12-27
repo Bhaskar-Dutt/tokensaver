@@ -50,14 +50,24 @@
   - `test_another_judge_prompt_reuses_the_saved_answers`
   - `test_an_unknown_judge_prompt_stops_the_run`
   - `test_the_full_run_waits_for_a_chosen_prompt`
-- [ ] 2.6 **Reviewer, in Colab:** run the 120-row trial with both judge prompts and the memory check. Report the time per
+- [x] 2.6 Add the trust gate, before the 120-row trial: `src/tokensaver/router/gate.py`, its use in
+  `scripts/compare_judge_prompts.py` and the check in the import. Add these tests and check that they pass:
+  - `test_a_prompt_within_both_limits_is_usable`
+  - `test_an_invalid_verdict_counts_against_the_prompt`
+  - `test_the_usable_prompt_with_higher_agreement_is_chosen`
+  - `test_the_trial_is_scored_without_its_test_rows`
+  - `test_no_usable_prompt_stops_the_change`
+  - `test_an_unfinished_trial_sheet_passes_no_prompt`
+  - `test_labels_of_a_prompt_that_has_not_passed_are_refused`
+  - `test_the_trial_sheet_holds_no_seen_or_test_row`
+- [ ] 2.7 **Reviewer, in Colab:** run the 120-row trial with both judge prompts and the memory check. Report the time per
   stage, the new peak memory and the `ollama ps` lines. Copy `trial/results_v1.parquet`, `trial/results_v2.parquet` and
   `trial/parts/` to `data/raw/router/trial/`.
-- [ ] 2.7 Run `make router-judge-trial-export`, have the reviewer judge the 30 blind pairs, then run
-  `make router-judge-trial-score`. Set `judge_prompt` in `config/router_labelling.yaml` to the prompt that agrees more,
-  rebuild the pool, and report both prompts' figures. Add `test_the_trial_sheet_holds_no_seen_or_test_row` and check
-  that it passes.
-- [ ] 2.8 **Reviewer, in Colab:** run all 2,000 rows with the chosen prompt, disconnecting once to check that it
+- [ ] 2.8 Run `make router-judge-trial-export`, have the reviewer judge the 30 blind pairs, then run
+  `make router-judge-trial-score` and report both prompts' figures. If no prompt is usable, stop: the reviewer decides
+  whether to score each answer on its own instead. Otherwise set `judge_prompt` in `config/router_labelling.yaml` to the
+  chosen prompt and rebuild the pool.
+- [ ] 2.9 **Reviewer, in Colab:** run all 2,000 rows with the chosen prompt, disconnecting once to check that it
   continues from the last part file. Copy the results and part files to `data/raw/router/`.
 
 ## 3. Import (Mac)
