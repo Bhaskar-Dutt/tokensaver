@@ -13,10 +13,16 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from tokensaver.router.labels import LABELS_FILE, TEST_LABELS_FILE, import_labels
+from tokensaver.router.labels import (
+    LABELS_FILE,
+    TEST_LABELS_FILE,
+    import_labels,
+    read_sheet,
+)
 from tokensaver.router.settings import DEFAULT_CONFIG, LabelSettings, load_config
 
 SHEET = Path("evals/datasets/router_human_labels.csv")
+TRIAL_SHEET = Path("evals/datasets/router_judge_trial.csv")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -24,6 +30,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--sheet", type=Path, default=SHEET)
+    parser.add_argument(
+        "--trial-sheet",
+        type=Path,
+        default=TRIAL_SHEET,
+        help="rows the reviewer judged when the judge prompts were compared; they are left out of --sheet",
+    )
     args = parser.parse_args(argv)
     raw = args.data_dir / "raw" / "router"
     processed = args.data_dir / "processed"
@@ -34,6 +46,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     try:
+        config = load_config(args.config)
+        # Rows the reviewer has already seen, with the model names or in the prompt trial, are not judged again.
+        seen = set(config.shown_pairs)
+        if args.trial_sheet.exists():
+            seen |= {r["query_id"] for r in read_sheet(args.trial_sheet)}
         done = import_labels(
             processed / "router_pool.parquet",
             raw / "router_results.parquet",
@@ -42,7 +59,8 @@ def main(argv: list[str] | None = None) -> int:
             processed,
             args.data_dir / "llm_cache" / "router",
             args.sheet,
-            load_config(args.config).sheet_seed,
+            config.sheet_seed,
+            seen,
         )
     except (ValueError, OSError) as exc:
         print(f"error: {exc}; nothing was imported", file=sys.stderr)

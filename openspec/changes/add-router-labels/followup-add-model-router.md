@@ -8,7 +8,7 @@ For the proposal that follows once `add-router-labels` is archived. Not part of 
   requests answered without account data (`signed_out`) go through the router like static ones.
 - Test labels are read once, by the router report only. `add-router-labels` exported and labelled them but evaluated
   nothing on them.
-- Label 1: neither of the two swapped verdicts prefers the large answer. Label 0: at least one does.
+- Label 0: both swapped verdicts prefer the large answer. Label 1: every other valid pair; verdicts that differ are a tie.
 - Three routers: a length/keyword rule, logistic regression on embeddings, a small MLP. Choose on validation by the
   projected-cost-vs-quality curve.
 - Small when P(small is good) >= threshold, else large. The threshold is read from config. Router failure falls back to

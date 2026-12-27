@@ -2,7 +2,7 @@
 
 import csv
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +10,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from scripts import compare_judge_prompts as compare_script
 from scripts import import_labels as import_script
 from scripts import judge_and_label as jl
 from scripts import report_router_labels as report_script
@@ -59,15 +60,25 @@ class Project:
         make_pool(self.pool, pool_rows(n, split_of))
         self.results = jl.label_pool(self.pool, self.raw, FakeBackend(judge))
 
-    def do_import(self) -> int:
+    def do_import(
+        self, more: list[str] | None = None, shown: Sequence[str] = ()
+    ) -> int:
+        config = CONFIG
+        if shown:
+            config = self.data.parent / "config.yaml"
+            text = CONFIG.read_text(encoding="utf-8")
+            config.write_text(
+                text.replace(
+                    "shown_pairs:",
+                    "shown_pairs:\n" + "".join(f"  - {q}\n" for q in shown),
+                ),
+                encoding="utf-8",
+            )
         return import_script.main(
             [
-                "--data-dir",
-                str(self.data),
-                "--config",
-                str(CONFIG),
-                "--sheet",
-                str(self.sheet),
+                *("--data-dir", str(self.data), "--config", str(config)),
+                *("--sheet", str(self.sheet)),
+                *(more or []),
             ]
         )
 
@@ -99,16 +110,27 @@ def fake_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(import_script, "LabelSettings", label_settings)
 
 
-def test_small_is_as_good_when_no_verdict_prefers_large() -> None:
-    for pair in (("small", "small"), ("small", "tie"), ("tie", "tie")):
+def test_small_is_not_as_good_only_when_both_verdicts_prefer_large() -> None:
+    assert labels.label_of("large", "large") == 0
+    others = [
+        (a, b)
+        for a in ("small", "large", "tie")
+        for b in ("small", "large", "tie")
+        if (a, b) != ("large", "large")
+    ]
+    assert {labels.label_of(a, b) for a, b in others} == {1}
+
+
+def test_agreeing_verdicts_for_small_or_tie_mean_small_is_as_good() -> None:
+    for pair in (("small", "small"), ("tie", "tie"), ("small", "tie")):
         assert labels.label_of(*pair) == 1
         assert labels.label_of(*reversed(pair)) == 1
 
 
-def test_any_verdict_for_large_means_small_is_not_as_good() -> None:
-    for pair in (("large", "large"), ("large", "tie"), ("large", "small")):
-        assert labels.label_of(*pair) == 0
-        assert labels.label_of(*reversed(pair)) == 0
+def test_verdicts_that_differ_count_as_a_tie() -> None:
+    # The two judgements differ in nothing but the order, so the judge cannot separate the pair.
+    for pair in (("small", "large"), ("large", "small"), ("large", "tie")):
+        assert labels.label_of(*pair) == 1
 
 
 def test_an_invalid_verdict_gives_no_label() -> None:
@@ -135,11 +157,12 @@ def test_a_verdict_names_the_winner_through_the_order(
 
 
 def test_labels_are_derived_at_import_from_the_raw_verdicts(tmp_path: Path) -> None:
-    # Even questions: small wins when it is A, else a tie. Odd ones: large wins when it is A, else a tie.
+    # Odd questions: large wins both times, so label 0. Even ones: small wins once and ties once, so label 1.
     def judge(prompt: str) -> str:
         question = int(prompt.split("question ")[1][:4])
-        favourite = "large" if question % 2 else "small"
-        return "A" if f"<a>{favourite} answer" in prompt else "TIE"
+        if question % 2:
+            return prefer("large")(prompt)
+        return "A" if "<a>small answer" in prompt else "TIE"
 
     project = Project(tmp_path, judge=judge)
     # Results of the first version of the Colab script also held a label; it is ignored.
@@ -152,7 +175,9 @@ def test_labels_are_derived_at_import_from_the_raw_verdicts(tmp_path: Path) -> N
     assert {(int(r["query_id"][2:]) % 2, r["label"]) for r in rows} == {(0, 1), (1, 0)}
     assert project.do_report() == 0
     text = project.report.read_text(encoding="utf-8")
-    assert "Disagreement between the two orders: 100.0% (170 of 170)" in text
+    assert "The two judgements differ: 52.9% (90 of 170)." in text
+    assert "Small once and tie once: 52.9% (90 of 170)" in text
+    assert "both large 47.1% (80 of 170), which is every label 0" in text
 
 
 def test_valid_results_are_imported(tmp_path: Path) -> None:
@@ -319,6 +344,77 @@ def test_the_sheet_holds_no_test_row(tmp_path: Path) -> None:
     assert {r["answer_a"].startswith("small") for r in rows} == {True, False}
 
 
+def test_rows_the_reviewer_has_already_seen_are_left_out(tmp_path: Path) -> None:
+    project = Project(tmp_path)
+    assert project.do_import() == 0
+    seen = [r["query_id"] for r in labels.read_sheet(project.sheet)][:4]
+    trial = tmp_path / "trial.csv"
+    labels.write_rows(
+        [{**r, "your_verdict": "TIE"} for r in labels.read_sheet(project.sheet)[4:9]],
+        trial,
+    )
+    judged = [r["query_id"] for r in labels.read_sheet(trial)]
+    project.sheet.unlink()
+    assert project.do_import(["--trial-sheet", str(trial)], shown=seen) == 0
+    rows = labels.read_sheet(project.sheet)
+    assert len(rows) == 50
+    assert not {r["query_id"] for r in rows} & set(seen + judged)
+
+
+def test_the_trial_sheet_holds_no_seen_or_test_row(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = Project(tmp_path)
+    trial = project.raw / "trial"
+    trial.mkdir(parents=True, exist_ok=True)
+    (trial / "results_v1.parquet").write_bytes(project.results.read_bytes())
+    jl.label_pool(
+        project.pool, project.raw, FakeBackend(prefer("large")), judge_prompt="v2"
+    )
+    (trial / "results_v2.parquet").write_bytes(project.results.read_bytes())
+    # The import takes only the pool's own prompt, so v1's results stay in place.
+    project.results.write_bytes((trial / "results_v1.parquet").read_bytes())
+
+    sheet = tmp_path / "trial.csv"
+    assert (
+        compare_script.main(
+            [
+                *("export", "--trial", str(trial), "--pool", str(project.pool)),
+                *("--config", str(CONFIG), "--sheet", str(sheet)),
+            ]
+        )
+        == 0
+    )
+    rows = labels.read_sheet(sheet)
+    split = {r["query_id"]: r["split"] for r in pq.read_table(project.pool).to_pylist()}
+    assert len(rows) == compare_script.TRIAL_ROWS
+    assert {split[r["query_id"]] for r in rows} == {"train", "validation"}
+    assert all(r["your_verdict"] == "" for r in rows)
+    assert "test:" not in sheet.read_text(encoding="utf-8")
+
+    # Scoring reports both prompts against the reviewer's verdicts.
+    judged = [{**r, "your_verdict": "TIE"} for r in rows]
+    labels.write_rows(judged, sheet)
+    argv = [
+        *("score", "--trial", str(trial), "--pool", str(project.pool)),
+        *("--config", str(CONFIG), "--sheet", str(sheet)),
+    ]
+    assert compare_script.main(argv) == 0
+    out = capsys.readouterr().out
+    assert (
+        f"{compare_script.TRIAL_ROWS} of {compare_script.TRIAL_ROWS} rows judged" in out
+    )
+    # v1's judge prefers small, so it agrees with every tie; v2's prefers large twice, so it agrees with none.
+    assert f"100% ({compare_script.TRIAL_ROWS} of {compare_script.TRIAL_ROWS})" in out
+    assert f"0% (0 of {compare_script.TRIAL_ROWS})" in out
+
+    # The label report's own 50 rows are other rows.
+    assert project.do_import(["--trial-sheet", str(sheet)]) == 0
+    assert not {r["query_id"] for r in labels.read_sheet(project.sheet)} & {
+        r["query_id"] for r in rows
+    }
+
+
 def test_a_sheet_with_human_verdicts_is_never_overwritten(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -341,7 +437,7 @@ def test_the_report_describes_the_labels(tmp_path: Path) -> None:
     for source in ("bitext", "arena"):
         for kind in ("live", "static"):
             assert f"| validation, {source}, classified {kind} | 100.0% (" in text
-    assert "Disagreement between the two orders: 0.0% (0 of 170)" in text
+    assert "The two judgements differ: 0.0% (0 of 170)" in text
     assert "train 0, validation 0 (limit 5%)" in text
     assert "`test/judge`" in text
     for size in ("small", "large"):
@@ -358,9 +454,10 @@ def test_a_judge_that_always_picks_a_is_reported_as_fully_biased(
     assert project.do_import() == 0
     assert project.do_report() == 0
     text = project.report.read_text(encoding="utf-8")
-    assert "Disagreement between the two orders: 100.0% (170 of 170)" in text
+    assert "The two judgements differ: 100.0% (170 of 170)" in text
     assert "the first answer 170 times, the second 0" in text
-    assert {r["label"] for r in project.labels()} == {0}
+    # Every pair comes out differently, so the judge separates none of them: all ties, all label 1.
+    assert {r["label"] for r in project.labels()} == {1}
 
 
 def test_agreement_with_the_reviewer_is_reported(tmp_path: Path) -> None:

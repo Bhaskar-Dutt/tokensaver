@@ -10,7 +10,8 @@ See proposal.md for the motivation. What shapes the approach:
   (measured with the committed model, rules included). Half the labels therefore depend on that instruction.
 - Every split query already has a cached embedding, so the live decision needs no model load.
 - Local Ollama is 0.40.22. `llama3.2:1b` is Q8_0 (digest `baf6a787fdff...`), `llama3.2:3b` Q4_K_M (`a80c4f17acd5...`).
-- No GitHub remote exists yet, so Colab cannot clone the repo.
+- The pool file is not in git, so it reaches Colab through Google Drive. The script goes the same way, so the notebook
+  needs no clone.
 
 ## Goals / Non-Goals
 
@@ -33,6 +34,9 @@ See proposal.md for the motivation. What shapes the approach:
   the others. The export prints the counts. *Alternative:* several rows per cluster. Rejected: near-identical questions
   add no information.
 - Rows are picked by a seeded hash of the query id, so the order of the files does not matter.
+- **The pool is dealt out so that every split and source is spread evenly.** The first 40 rows of the first trial were
+  28% Bitext against the pool's 67%, because a plain hash order clumps. Each group's rows now sit at even places, so the
+  first N rows of any trial hold the pool's own mix.
 
 ### 2. Building the gateway's prompts
 - For each candidate the export runs the committed rules and classifier on the cached vector, then the real
@@ -64,8 +68,15 @@ See proposal.md for the motivation. What shapes the approach:
   status over one that asks the customer to sign in.
 - Every pair is judged in both orders. The first comes from `sha256(seed, query_id)`, so it does not depend on batches or
   resuming.
-- **The label is 0 when either verdict prefers large, else 1.** Small once and tie once is still "as good". Small once and
-  large once is 0: a wrong 0 costs a little money, a wrong 1 costs answer quality.
+- **The label is 0 only when both verdicts prefer large.** The two judgements differ in nothing but the order of the
+  answers, so a pair they disagree about is one the judge cannot separate: that is a tie, and a tie is label 1. Decided
+  after the 40-row trial (task 2.4), where the judge said tie once in 56 verdicts and picked by position instead; the
+  first rule turned that position noise into label 0 and would have taught the router that the small model almost never
+  suffices.
+- **Two judge prompts, compared against the reviewer.** `v1` is the prompt of the 40-row trial. `v2` says that a tie is a
+  normal answer and names what counts (correctness, answering the question, safety) and what does not (length, style,
+  politeness). Both judge the same 120 answers, and the one that agrees more with 30 blind verdicts of the reviewer's is
+  kept. The config holds both by name, so this needs no code change.
 - **Labels are derived at import only.** The notebook saves both raw verdicts and the order, so the rule can change without
   a new Colab run. Pairs whose two verdicts name different winners are the position-bias figure, whatever their label.
 - *Alternative:* one random order per pair. Rejected in review: position bias would stay in the labels as noise.

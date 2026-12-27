@@ -14,11 +14,22 @@ SETTINGS: dict[str, Any] = {
     "ollama_version": "0.40.22",
     "answer_params": {"temperature": 0, "seed": 42, "max_tokens": 256},
     "judge": {
+        "version": "v1",
         "model": "test/judge",
         "revision": "c" * 40,
         "system_prompt": "Compare two answers.",
         "user_prompt": "{conversation}\n<a>{answer_a}</a>\n<b>{answer_b}</b>",
         "params": {"temperature": 0, "max_tokens": 5},
+    },
+    "other_judges": {
+        "v2": {
+            "version": "v2",
+            "model": "test/judge",
+            "revision": "c" * 40,
+            "system_prompt": "Compare two answers. A tie is a normal answer.",
+            "user_prompt": "{conversation}\n[a]{answer_a}[/a]\n[b]{answer_b}[/b]",
+            "params": {"temperature": 0, "max_tokens": 5},
+        }
     },
     "pool_seed": 42,
     "order_seed": 43,
@@ -100,4 +111,11 @@ class FakeBackend:
 
 def prefer(size: str) -> Judge:
     """A judge that always finds the answer of `size` better, wherever it is shown."""
-    return lambda prompt: "A" if f"<a>{size} answer" in prompt else "B"
+
+    def judge(prompt: str) -> str:
+        for opener in ("<a>", "[a]"):  # either judge prompt
+            if f"{opener}{size} answer" in prompt:
+                return "A"
+        return "B"
+
+    return judge

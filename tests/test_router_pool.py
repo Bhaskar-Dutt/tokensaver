@@ -176,6 +176,16 @@ def test_the_pool_has_the_requested_mix(
     assert full_pool["cluster_id"].is_unique
 
 
+def test_a_trial_sees_the_pool_s_own_mix(full_pool: pd.DataFrame) -> None:
+    whole = Counter(zip(full_pool["split"], full_pool["source"], strict=True))
+    trial = full_pool.head(120)
+    assert len(trial) == 120
+    for key, count in Counter(
+        zip(trial["split"], trial["source"], strict=True)
+    ).items():
+        assert abs(count / 120 - whole[key] / len(full_pool)) < 0.02, key
+
+
 def test_an_intent_with_few_clusters_gives_what_it_has(full_pool: pd.DataFrame) -> None:
     rows = full_pool[
         (full_pool["split"] == "validation") & (full_pool["source"] == "bitext")

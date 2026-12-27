@@ -99,8 +99,10 @@ guardrails, reliability, evals, observability.
   - `add-router-labels` may export and label 300 `queries_test` queries, but nothing in it evaluates on them. Only the
     router report of `add-model-router` reads the test labels (`data/processed/router_labels_test.parquet`), once.
     Never open, print or summarise them otherwise, nor the test rows of `data/raw/router/` or `data/llm_cache/router/`.
-- Router labels, reviewer only: NEVER write a verdict in `evals/datasets/router_human_labels.csv`. Label 1: neither
-  judgement (answer order swapped) prefers the large answer; label 0: at least one does. Derived at import only.
+- Router labels, reviewer only: NEVER write a verdict in `evals/datasets/router_human_labels.csv` or
+  `evals/datasets/router_judge_trial.csv`. Label 0 only when both judgements (answer order swapped) prefer the large
+  answer, else 1: two judgements that differ are a tie. Derived at import only. A pair the reviewer has already seen
+  with its model names is listed in `shown_pairs` and kept out of both sheets.
 - The final replay set (`data/processed/replay_test.parquet`) holds out 3,000 queries (2,000 Bitext, 1,000 Arena);
   `make final-eval` replays its 1,000-query `in_final_replay` subset. It is never used by PR or nightly evals.
 - `data/splits/manifest.parquet` is the record of the splits. Never delete or regenerate it without the reviewer's
@@ -133,6 +135,7 @@ make up | make up-obs | make down | make db-migrate | make run | make test | mak
 make bench-prompt-cache (needs `make run` and the `bench` tenant's key in TOKENSAVER_API_KEY)
 make data-live-vocabulary | make data-live-synthetic (needs Ollama) | make train-live-data | make eval-live-data
 make router-pool (needs Ollama running) | Colab: notebooks/judge_and_label.ipynb | make router-import | make router-label-report
+make router-judge-trial-export | make router-judge-trial-score (compares the judge prompts against the reviewer)
 make data-bitext (download the Bitext dataset at its pinned revision into data/raw/bitext/)
 make data (pinned downloads of all datasets, then prepare, embed and split; SEED ?= 42; peak memory under 2 GiB per step)
 uv run tokensaver okf verify <concept> --by <name> | uv run tokensaver okf unverify <concept> (reviewer only, interactive)

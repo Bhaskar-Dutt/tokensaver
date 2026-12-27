@@ -1,4 +1,4 @@
-.PHONY: up up-obs down run db-migrate test test-ollama lint okf-validate data-bitext data data-live-vocabulary data-live-synthetic train-live-data eval-live-data bench-prompt-cache router-pool router-import router-label-report eval-fast eval-live-account-test eval-nightly eval-import final-eval
+.PHONY: up up-obs down run db-migrate test test-ollama lint okf-validate data-bitext data data-live-vocabulary data-live-synthetic train-live-data eval-live-data bench-prompt-cache router-pool router-judge-trial-export router-judge-trial-score router-import router-label-report eval-fast eval-live-account-test eval-nightly eval-import final-eval
 
 up:
 	docker compose up -d
@@ -61,6 +61,12 @@ eval-live-data:
 # in Colab with notebooks/judge_and_label.ipynb, then import and report.
 router-pool:
 	uv run python scripts/export_router_pool.py
+
+router-judge-trial-export:
+	uv run python scripts/compare_judge_prompts.py export
+
+router-judge-trial-score:
+	uv run python scripts/compare_judge_prompts.py score
 
 router-import:
 	uv run python scripts/import_labels.py

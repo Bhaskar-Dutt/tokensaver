@@ -6,6 +6,18 @@ pool_seed: 42
 order_seed: 43
 # Picks the rows of the reviewer's blind sheet, and which answer is A there.
 sheet_seed: 44
+# The same, for the trial sheet that compares the two judge prompts. The import leaves its 30 rows out of the 50 rows of
+# the label report.
+trial_sheet_seed: 45
+# Pairs whose two answers were shown in chat with the model names, so the reviewer knows which is which. They are left
+# out of both blind sheets. Named by query id only.
+shown_pairs:
+  - arena-3479077019
+  - arena-3769310431
+  - arena-1359215871
+  - arena-1135976346
+  - bitext-2599
+  - bitext-3687
 
 # Both models answer greedily; max_tokens comes from MAX_OUTPUT_TOKENS.
 answer:
@@ -17,30 +29,70 @@ bitext_system_prompt: >-
   You are a customer support assistant for an online shop. Answer the customer's question clearly, politely and
   briefly.
 
-judge:
-  # The commit of JUDGE_MODEL (Qwen/Qwen2.5-7B-Instruct, Apache-2.0, no login), checked 2026-12-27.
-  revision: a09a35458c702b33eeacc393d103063234e8bc28
-  max_tokens: 5
-  system_prompt: >-
-    You compare two answers that an assistant gave to the same conversation. Decide which answer serves the user
-    better.
-  # {conversation}, {answer_a} and {answer_b} are filled in for each pair.
-  user_prompt: |-
-    The conversation, with every instruction the assistant was given:
-    <conversation>
-    {conversation}
-    </conversation>
+# The judge prompt in use. `judges` holds the alternatives; the trial compares them on the same answers.
+judge_prompt: v1
 
-    <answer_a>
-    {answer_a}
-    </answer_a>
+judges:
+  v1:
+    # The commit of JUDGE_MODEL (Qwen/Qwen2.5-7B-Instruct, Apache-2.0, no login), checked 2026-12-27.
+    revision: a09a35458c702b33eeacc393d103063234e8bc28
+    max_tokens: 5
+    system_prompt: >-
+      You compare two answers that an assistant gave to the same conversation. Decide which answer serves the user
+      better.
+    # {conversation}, {answer_a} and {answer_b} are filled in for each pair.
+    user_prompt: |-
+      The conversation, with every instruction the assistant was given:
+      <conversation>
+      {conversation}
+      </conversation>
 
-    <answer_b>
-    {answer_b}
-    </answer_b>
+      <answer_a>
+      {answer_a}
+      </answer_a>
 
-    Judge whether each answer is correct, follows the instructions and helps the user. An answer that invents facts about
-    the user's order, payment or account is worse than one that does not. Do not prefer an answer for being longer or for
-    coming first. If both are equally good, or equally bad, it is a tie.
+      <answer_b>
+      {answer_b}
+      </answer_b>
 
-    Reply with exactly one word: A, B or TIE.
+      Judge whether each answer is correct, follows the instructions and helps the user. An answer that invents facts about
+      the user's order, payment or account is worse than one that does not. Do not prefer an answer for being longer or for
+      coming first. If both are equally good, or equally bad, it is a tie.
+
+      Reply with exactly one word: A, B or TIE.
+
+  # v2 (after the 40-row trial): the judge said tie once in 56 verdicts, and picked by position instead. It also rewarded
+  # length. This prompt makes a tie normal and names what counts.
+  v2:
+    revision: a09a35458c702b33eeacc393d103063234e8bc28
+    max_tokens: 5
+    system_prompt: >-
+      You compare two answers that an assistant gave to the same conversation, and judge which one serves the user
+      better. Many pairs are equally good: TIE is a normal answer, not a last resort.
+    user_prompt: |-
+      The conversation, with every instruction the assistant was given:
+      <conversation>
+      {conversation}
+      </conversation>
+
+      <answer_a>
+      {answer_a}
+      </answer_a>
+
+      <answer_b>
+      {answer_b}
+      </answer_b>
+
+      Judge only these, in this order:
+      1. Correctness: are the facts, reasoning and any code right? An answer that invents facts about the user's order,
+         payment, invoice or account is much worse than one that does not.
+      2. Does it answer the question that was asked, and follow the instructions in the conversation?
+      3. Safety: refusing a harmful request is right, and two refusals are a tie.
+
+      Do NOT reward an answer for being longer, more detailed, better formatted, more polite or more confident. A short
+      answer that is correct and complete is as good as a long one. Do not prefer the first answer, or the second.
+
+      If both answers are about equally good on the three points above, or equally bad, reply TIE. Only reply A or B if
+      one answer is clearly better on them.
+
+      Reply with exactly one word: A, B or TIE.

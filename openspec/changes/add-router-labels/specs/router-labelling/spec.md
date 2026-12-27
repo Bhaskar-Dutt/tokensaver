@@ -29,6 +29,15 @@ same pool.
 - **WHEN** the pool is exported twice with one seed and once with another
 - **THEN** the first two pools hold the same rows in the same order, and the third differs
 
+### Requirement: A trial sees the pool's own mix
+The pool SHALL be written in a seeded order in which every split and source is spread evenly, so that the first N rows
+of a trial hold about the same shares as the whole pool. The order MUST follow from the seed alone.
+
+#### Scenario: A trial sees the pool's own mix
+- **GIVEN** a pool of 2,000 rows, two thirds of them from one source
+- **WHEN** the first 120 rows are taken as a trial
+- **THEN** each split and source is within a few points of its share of the whole pool, and a second export gives the same order
+
 ### Requirement: The replay set is never used
 The export MUST NOT open the replay file, and MUST refuse a row that the manifest lists as replay or does not list.
 
@@ -95,18 +104,24 @@ verdict is A, B or tie. Any other reply MUST be stored as invalid.
 
 ### Requirement: Labels are derived at import
 Each verdict names a winner: small, large or tie. The import SHALL derive the label from the two raw verdicts and the
-answer order: 0 when either verdict names large, 1 when neither does. A row with an invalid verdict has no label. The
-labelling step MUST save both raw verdicts and derive no label, so that a changed rule needs no new labelling run.
+answer order: 0 only when both verdicts name large, else 1. Two verdicts that differ are a pair the judge cannot
+separate, which counts as a tie. A row with an invalid verdict has no label. The labelling step MUST save both raw
+verdicts and derive no label, so that a changed rule needs no new labelling run.
 
-#### Scenario: Small is as good when no verdict prefers large
-- **GIVEN** pairs whose two verdicts name small twice, small and tie, and tie twice
+#### Scenario: Small is not as good only when both verdicts prefer large
+- **GIVEN** a pair whose two verdicts both name large
+- **WHEN** the label is derived
+- **THEN** it is 0
+
+#### Scenario: Agreeing verdicts for small or tie mean small is as good
+- **GIVEN** pairs whose two verdicts name small twice, tie twice, and small and tie
 - **WHEN** the labels are derived
 - **THEN** all three are 1
 
-#### Scenario: Any verdict for large means small is not as good
-- **GIVEN** pairs whose two verdicts name large twice, large and tie, and large and small
+#### Scenario: Verdicts that differ count as a tie
+- **GIVEN** pairs whose two verdicts name small and large, large and small, and large and tie
 - **WHEN** the labels are derived
-- **THEN** all three are 0
+- **THEN** all three are 1, and each is counted as a pair whose verdicts differ
 
 #### Scenario: An invalid verdict gives no label
 - **GIVEN** a pair whose verdicts are "A" and "both are fine"
@@ -122,6 +137,41 @@ labelling step MUST save both raw verdicts and derive no label, so that a change
 - **GIVEN** results that hold raw verdicts and an outdated label column
 - **WHEN** they are imported
 - **THEN** every label follows from the row's two verdicts and its order, and the outdated column is ignored
+
+### Requirement: Judge prompts are compared on the same answers
+The config holds every judge prompt by name and names the one in use, and the pool carries them all. The labelling step
+SHALL judge with another named prompt on request, reusing the saved answers, so two prompts can be compared without
+generating an answer again. Judging with a prompt the pool does not hold MUST stop the run.
+
+#### Scenario: Another judge prompt reuses the saved answers
+- **GIVEN** a pool labelled with the prompt it names
+- **WHEN** it is labelled again with the pool's other prompt
+- **THEN** no answer is generated again, both pairs of verdicts are saved apart, and each results file names the prompt that made it
+
+#### Scenario: An unknown judge prompt stops the run
+- **GIVEN** a pool holding the prompts `v1` and `v2`
+- **WHEN** labelling is asked for prompt `v3`
+- **THEN** it stops with an error naming `v3` and the prompts the pool holds, and generates nothing
+
+### Requirement: One model on the GPU at a time
+The judge runs on the same free GPU as the answering models. The labelling step SHALL wait until Ollama has unloaded
+every model before it loads the judge, and SHALL load the judge once for both passes. A model still loaded after the
+wait MUST stop the run rather than risk running out of memory.
+
+#### Scenario: The judge is loaded once for both passes
+- **GIVEN** a run that judges every pair in both orders
+- **WHEN** it finishes
+- **THEN** the judge was loaded once
+
+#### Scenario: Ollama is unloaded before the judge
+- **GIVEN** Ollama holding an answering model
+- **WHEN** the judge is about to be loaded
+- **THEN** the run asks Ollama to unload it and waits until nothing is loaded
+
+#### Scenario: A model that stays loaded stops the run
+- **GIVEN** Ollama still reporting a loaded model after the wait
+- **WHEN** the judge is about to be loaded
+- **THEN** the run stops with an error and loads no judge
 
 ### Requirement: Every response is checkpointed and never repeated
 The labelling step SHALL save every response to durable storage at least every 200 responses, keyed by a hash of the
@@ -194,8 +244,8 @@ a test label, verdict or answer.
 
 ### Requirement: Label report
 The report SHALL give, for train and validation rows, the share of label 1 by split, source and live decision, the
-invalid count, the share of pairs whose two verdicts name different winners as the position-bias figure, and the judge's agreement with
-the reviewer. It MUST name the judge, both model tags and their digests.
+invalid count, the share of pairs whose two verdicts name different winners as the position-bias figure (all of them label 1), and the
+judge's agreement with the reviewer. It MUST name the judge, both model tags and their digests.
 
 #### Scenario: The report describes the labels
 - **GIVEN** imported labels
@@ -208,9 +258,20 @@ the reviewer. It MUST name the judge, both model tags and their digests.
 - **THEN** the disagreement rate is 100%, and every label is 0
 
 ### Requirement: Judge-vs-human agreement
-The import SHALL write a sheet of 50 seeded train or validation rows, never test, with the prompt and both answers in blind order, without the
-judge's verdict. The report MUST give the agreement with the reviewer's verdicts, or say it is pending. No tool may
-write a verdict or overwrite a sheet that holds one.
+The import SHALL write a sheet of 50 seeded train or validation rows, never test, with the prompt and both answers in
+blind order, without the judge's verdict. A row whose answers the reviewer has already seen with their model names, or
+has judged in another sheet, MUST be left out. The report MUST give the agreement with the reviewer's verdicts, or say
+it is pending. No tool may write a verdict or overwrite a sheet that holds one.
+
+#### Scenario: The trial sheet holds no seen or test row
+- **GIVEN** results from two judge prompts over train, validation and test rows
+- **WHEN** the trial sheet is exported
+- **THEN** its 30 rows are train or validation rows, none of them a pair the reviewer has already seen, shown blind and without a verdict
+
+#### Scenario: Rows the reviewer has already seen are left out
+- **GIVEN** a list of pairs the reviewer has seen with their model names, and another sheet the reviewer has judged
+- **WHEN** the sheet is written
+- **THEN** it holds none of those rows, and still holds 50
 
 #### Scenario: The sheet holds no test row
 - **GIVEN** imported labels for all three splits

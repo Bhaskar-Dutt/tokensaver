@@ -36,19 +36,39 @@
 - [x] 2.3 Write `notebooks/judge_and_label.ipynb`: check the GPU, mount Drive, install the pool's Ollama version, pull the
   tags, run the script, and show progress without any label. Add the upload and resume steps to the README. Check: the
   notebook is valid JSON and names no model.
-- [ ] 2.4 **Reviewer, in Colab:** run with `--limit 40`. Check that the digests match and all stages finish. Note the time
+- [x] 2.4 **Reviewer, in Colab:** run with `--limit 40`. Check that the digests match and all stages finish. Note the time
   per stage and the peak GPU memory. If the full run would need more than two or three free sessions, stop and revisit
   decisions 4 and 5.
-- [ ] 2.5 **Reviewer, in Colab:** disconnect once during the full run and start it again. Check that it continues from the
-  last part file. When all 2,000 rows are done, copy the results and part files to `data/raw/router/`.
+- [x] 2.5 Act on the 40-row trial: load the judge once for both passes and wait for Ollama to unload (its peak was
+  12,769 MiB with two judges on the GPU); deal the pool out so that every split and source is spread evenly; change the
+  label rule to "0 only when both verdicts prefer large"; add judge prompt `v2`. Add these tests and check that they
+  pass:
+  - `test_the_judge_is_loaded_once_for_both_passes`
+  - `test_ollama_is_unloaded_before_the_judge`
+  - `test_a_model_that_stays_loaded_stops_the_run`
+  - `test_a_trial_sees_the_pool_s_own_mix`
+  - `test_another_judge_prompt_reuses_the_saved_answers`
+  - `test_an_unknown_judge_prompt_stops_the_run`
+  - `test_the_full_run_waits_for_a_chosen_prompt`
+- [ ] 2.6 **Reviewer, in Colab:** run the 120-row trial with both judge prompts and the memory check. Report the time per
+  stage, the new peak memory and the `ollama ps` lines. Copy `trial/results_v1.parquet`, `trial/results_v2.parquet` and
+  `trial/parts/` to `data/raw/router/trial/`.
+- [ ] 2.7 Run `make router-judge-trial-export`, have the reviewer judge the 30 blind pairs, then run
+  `make router-judge-trial-score`. Set `judge_prompt` in `config/router_labelling.yaml` to the prompt that agrees more,
+  rebuild the pool, and report both prompts' figures. Add `test_the_trial_sheet_holds_no_seen_or_test_row` and check
+  that it passes.
+- [ ] 2.8 **Reviewer, in Colab:** run all 2,000 rows with the chosen prompt, disconnecting once to check that it
+  continues from the last part file. Copy the results and part files to `data/raw/router/`.
 
 ## 3. Import (Mac)
 
 - [x] 3.1 Write `src/tokensaver/router/labels.py`, `scripts/import_labels.py` and `make router-import` (decisions 6 and 7),
   including the blind sheet. Add these tests and check that they pass:
-  - `test_small_is_as_good_when_no_verdict_prefers_large`
-  - `test_any_verdict_for_large_means_small_is_not_as_good`
+  - `test_small_is_not_as_good_only_when_both_verdicts_prefer_large`
+  - `test_agreeing_verdicts_for_small_or_tie_mean_small_is_as_good`
+  - `test_verdicts_that_differ_count_as_a_tie`
   - `test_an_invalid_verdict_gives_no_label`
+  - `test_rows_the_reviewer_has_already_seen_are_left_out`
   - `test_labels_are_derived_at_import_from_the_raw_verdicts`
   - `test_valid_results_are_imported`
   - `test_results_that_fail_validation_are_refused`

@@ -11,7 +11,7 @@ import json
 import os
 import re
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -99,10 +99,14 @@ def verdict_winner(verdict: str, small_is_a: bool) -> str | None:
 
 
 def label_of(first: str | None, second: str | None) -> int | None:
-    """0 when either judgement prefers the large answer, else 1; None when either is invalid."""
+    """0 only when both judgements prefer the large answer, else 1; None when either is invalid.
+
+    The two judgements differ in nothing but the order of the answers, so a pair that comes out differently is a pair the
+    judge cannot separate: it counts as a tie, which is label 1 (design decision 5).
+    """
     if first is None or second is None:
         return None
-    return int("large" not in (first, second))
+    return int((first, second) != ("large", "large"))
 
 
 # --- Validation ---------------------------------------------------------------------------
@@ -281,38 +285,68 @@ def read_sheet(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(f))
 
 
-def write_sheet(labels: Sequence[Mapping[str, Any]], seed: int, path: Path) -> bool:
-    """A new blind sheet of `SHEET_ROWS` train and validation rows; False when the sheet holds a verdict already."""
-    if path.exists() and any(
-        (r.get("your_verdict") or "").strip() for r in read_sheet(path)
-    ):
-        return False
-    rows = [r for r in labels if r["split"] in TUNING_SPLITS]
+def blind_rows(
+    labels: Sequence[Mapping[str, Any]],
+    seed: int,
+    count: int,
+    exclude: Collection[str] = (),
+) -> list[dict[str, Any]]:
+    """`count` train and validation rows in a seeded order, without the ones the reviewer has already seen."""
+    rows = [
+        dict(r)
+        for r in labels
+        if r["split"] in TUNING_SPLITS and r["query_id"] not in exclude
+    ]
     rows.sort(
         key=lambda r: hashlib.sha256(f"{seed}/{r['query_id']}".encode()).hexdigest()
     )
+    return rows[:count]
+
+
+def sheet_row(row: Mapping[str, Any], seed: int) -> dict[str, str]:
+    """One blind row: the prompt and both answers, with the small answer as A or B by the seed."""
+    answers = [row["small_answer"], row["large_answer"]]
+    if not a_is_small(seed, row["query_id"]):
+        answers.reverse()
+    messages = json.loads(row["messages"])
+    return {
+        "query_id": row["query_id"],
+        "prompt": "\n\n".join(f"[{m['role']}] {m['content']}" for m in messages),
+        "answer_a": answers[0],
+        "answer_b": answers[1],
+        "your_verdict": "",
+    }
+
+
+def write_rows(rows: Sequence[Mapping[str, str]], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.tmp")
     with tmp.open("w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, SHEET_COLUMNS, lineterminator="\n")
         writer.writeheader()
-        for row in rows[:SHEET_ROWS]:
-            answers = [row["small_answer"], row["large_answer"]]
-            if not a_is_small(seed, row["query_id"]):
-                answers.reverse()
-            messages = json.loads(row["messages"])
-            writer.writerow(
-                {
-                    "query_id": row["query_id"],
-                    "prompt": "\n\n".join(
-                        f"[{m['role']}] {m['content']}" for m in messages
-                    ),
-                    "answer_a": answers[0],
-                    "answer_b": answers[1],
-                    "your_verdict": "",
-                }
-            )
+        writer.writerows(rows)
     os.replace(tmp, path)
+
+
+def has_verdict(path: Path) -> bool:
+    return path.exists() and any(
+        (r.get("your_verdict") or "").strip() for r in read_sheet(path)
+    )
+
+
+def write_sheet(
+    labels: Sequence[Mapping[str, Any]],
+    seed: int,
+    path: Path,
+    exclude: Collection[str] = (),
+) -> bool:
+    """A new blind sheet of `SHEET_ROWS` train and validation rows; False when the sheet holds a verdict already."""
+    if has_verdict(path):
+        return False
+    write_rows(
+        [sheet_row(r, seed) for r in blind_rows(labels, seed, SHEET_ROWS, exclude)],
+        path,
+    )
     return True
 
 
@@ -333,6 +367,7 @@ def import_labels(
     cache_dir: Path,
     sheet: Path,
     sheet_seed: int,
+    exclude: Collection[str] = (),
 ) -> Imported:
     """Check everything first, then store the responses, both labels files and the reviewer's sheet."""
     pool, results, labelling = check_results(pool_path, results_path, settings)
@@ -363,7 +398,7 @@ def import_labels(
         write_parquet_atomic(
             pa.Table.from_pylist(rows, schema=schema), processed / name
         )
-    written = write_sheet(labels, sheet_seed, sheet)
+    written = write_sheet(labels, sheet_seed, sheet, exclude)
     tuning = sum(r["split"] in TUNING_SPLITS for r in labels)
     return Imported(tuning, sum(invalid[s] for s in TUNING_SPLITS), cached, written)
 
@@ -441,8 +476,8 @@ def build_report(processed: Path, sheet: Path, sheet_seed: int) -> str:
         "Written by `make router-label-report` (add-router-labels). Train and validation rows only: test labels are sealed",
         "until the router report of `add-model-router`. No cost is involved: free Colab and local tools only.",
         "",
-        "Every pair is judged twice, with the answer order swapped. Label 1: neither judgement prefers the large answer (small",
-        "twice, small and tie, or tie twice). Label 0: at least one prefers it.",
+        "Every pair is judged twice, with the answer order swapped. Label 0 only when both judgements prefer the large",
+        "answer. A pair the two judgements disagree about is one the judge cannot separate: it counts as a tie, so label 1.",
         "",
         f"- Small model: `{made['small']['model']}` (Ollama digest `{made['small']['digest']}`)",
         f"- Large model: `{made['large']['model']}` (Ollama digest `{made['large']['digest']}`)",
@@ -489,15 +524,17 @@ def build_report(processed: Path, sheet: Path, sheet_seed: int) -> str:
         "",
         "## Position bias",
         "",
-        f"- **Disagreement between the two orders: {_share(kinds.total(), n)}.**",
+        f"- **The two judgements differ: {_share(kinds.total(), n)}.** All of these count as a tie, so label 1.",
         (
             f"- Small once and large once, so the same place was picked both times: {_share(len(same_place), n)}; "
             f"the first answer {first} times, the second {len(same_place) - first}."
         ),
+        f"- Small once and tie once: {_share(kinds[frozenset(('small', 'tie'))], n)}.",
+        f"- Large once and tie once: {_share(kinds[frozenset(('large', 'tie'))], n)}.",
         (
-            f"- Small once and tie once: {_share(kinds[frozenset(('small', 'tie'))], n)}. These rows have label 1."
+            f"- Both judgements the same: {_share(n - kinds.total(), n)}; of those, both large "
+            f"{_share(sum(r['label'] == 0 for r in rows), n)}, which is every label 0."
         ),
-        f"- Large once and tie once: {_share(kinds[frozenset(('large', 'tie'))], n)}. These rows have label 0.",
         "",
         "## Invalid judgements",
         "",

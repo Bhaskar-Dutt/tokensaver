@@ -34,7 +34,7 @@ from tokensaver.data.pipeline import Paths
 from tokensaver.data.revisions import sha256_file
 from tokensaver.prompting import build_layout
 from tokensaver.providers import ChatCompletionRequest
-from tokensaver.router.settings import LabellingConfig, LabelSettings
+from tokensaver.router.settings import JudgeConfig, LabellingConfig, LabelSettings
 
 SPLITS = ("train", "validation", "test")
 # Rows per split and source: 2,000 in all, two thirds Bitext as in the replay set.
@@ -84,6 +84,17 @@ def read_ollama(base_url: str, client: httpx.Client | None = None) -> OllamaMode
     return OllamaModels(str(version), {str(m["name"]): str(m["digest"]) for m in tags})
 
 
+def judge_settings(model: str, version: str, judge: JudgeConfig) -> dict[str, Any]:
+    return {
+        "version": version,
+        "model": model,
+        "revision": judge.revision,
+        "system_prompt": judge.system_prompt,
+        "user_prompt": judge.user_prompt,
+        "params": {"temperature": 0, "max_tokens": judge.max_tokens},
+    }
+
+
 def labelling_settings(
     settings: LabelSettings,
     config: LabellingConfig,
@@ -106,12 +117,14 @@ def labelling_settings(
             "seed": config.answer.seed,
             "max_tokens": settings.max_output_tokens,
         },
-        "judge": {
-            "model": settings.judge_model,
-            "revision": config.judge.revision,
-            "system_prompt": config.judge.system_prompt,
-            "user_prompt": config.judge.user_prompt,
-            "params": {"temperature": 0, "max_tokens": config.judge.max_tokens},
+        "judge": judge_settings(
+            settings.judge_model, config.judge_prompt, config.judge
+        ),
+        # The other prompts, for `--judge-prompt` in a trial. They label nothing.
+        "other_judges": {
+            version: judge_settings(settings.judge_model, version, judge)
+            for version, judge in config.judges.items()
+            if version != config.judge_prompt
         },
         "pool_seed": config.pool_seed,
         "order_seed": config.order_seed,
@@ -304,9 +317,25 @@ async def _build(
         pool.rows += arena
         for name in order:
             pool.rows += by_intent[name][: counts[name]]
-    # Splits and sources mixed, so that a short trial run sees all of them.
-    pool.rows.sort(key=lambda r: rank(seed, str(r["query_id"])))
+    # A seeded shuffle that keeps each split and source spread evenly, so that the first N rows of a trial hold the
+    # same mix as the whole pool.
+    pool.rows = interleave(pool.rows, seed)
     return pool
+
+
+def interleave(rows: Sequence[dict[str, Any]], seed: int) -> list[dict[str, Any]]:
+    """`rows` shuffled, then dealt out so that every group's rows are spread evenly over the result."""
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for row in sorted(rows, key=lambda r: rank(seed, str(r["query_id"]))):
+        groups.setdefault((row["split"], row["source"]), []).append(row)
+    # Each row's place is (its position in its group + half a step) / group size, so that groups of any size interleave.
+    placed = [
+        ((i + 0.5) / len(group), key, row)
+        for key, group in groups.items()
+        for i, row in enumerate(group)
+    ]
+    placed.sort(key=lambda p: (p[0], p[1]))
+    return [row for _, _, row in placed]
 
 
 def write_pool(pool: Pool, settings: Mapping[str, Any], path: Path) -> None:

@@ -200,3 +200,73 @@ def test_the_notebook_names_no_model() -> None:
     assert json.loads(text)["nbformat"] == 4
     for name in ("llama3", "Qwen", "qwen", "a80c", "baf6"):
         assert name not in text
+
+
+def test_another_judge_prompt_reuses_the_saved_answers(tmp_path: Path) -> None:
+    pool = make_pool(tmp_path / "pool.parquet", pool_rows(4))
+    out = tmp_path / "out"
+    first = results(jl.label_pool(pool, out, FakeBackend(prefer("small"))))
+    (out / "results_v1.parquet").write_bytes((out / jl.RESULTS_FILE).read_bytes())
+
+    backend = FakeBackend(prefer("large"))
+    second = results(jl.label_pool(pool, out, backend, judge_prompt="v2"))
+    assert [m for m, _ in backend.prompts] == ["test/judge"] * 8  # no answer again
+    recorded = json.loads(
+        pq.read_schema(out / jl.RESULTS_FILE).metadata[b"router_results"]
+    )
+    assert recorded["settings"]["judge"]["version"] == "v2"
+    for before, after in zip(first, second, strict=True):
+        assert before["small_answer"] == after["small_answer"]
+        assert before["large_answer"] == after["large_answer"]
+        assert before["verdict_1_key"] != after["verdict_1_key"]
+    assert [r["verdict_1"] for r in first] != [r["verdict_1"] for r in second]
+
+
+def test_an_unknown_judge_prompt_stops_the_run(tmp_path: Path) -> None:
+    pool = make_pool(tmp_path / "pool.parquet", pool_rows(2))
+    backend = FakeBackend()
+    with pytest.raises(jl.LabellingError, match="v3.*v1, v2"):
+        jl.label_pool(pool, tmp_path / "out", backend, judge_prompt="v3")
+    assert backend.started == []
+
+
+def test_the_full_run_waits_for_a_chosen_prompt() -> None:
+    text = Path("notebooks/judge_and_label.ipynb").read_text(encoding="utf-8")
+    cells = ["".join(c["source"]) for c in json.loads(text)["cells"]]
+    [full] = [c for c in cells if '/labels")' in c]
+    assert full.startswith('CHOSEN_PROMPT = ""')
+    assert full.index("assert CHOSEN_PROMPT,") < full.index("watched(")
+
+
+def test_the_judge_is_loaded_once_for_both_passes(tmp_path: Path) -> None:
+    pool = make_pool(tmp_path / "pool.parquet", pool_rows(5))
+    backend = FakeBackend()
+    jl.label_pool(pool, tmp_path / "out", backend)
+    assert backend.started == ["test:small", "test:large", "test/judge"]
+
+
+def test_ollama_is_unloaded_before_the_judge(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(jl.time, "sleep", lambda s: None)
+    polls = iter([["test:large"], ["test:large"], []])  # unloading takes a moment
+    asked = []
+
+    def fetch(url: str, body: dict[str, Any] | None) -> dict[str, Any]:
+        if url.endswith("/api/ps"):
+            return {"models": [{"name": n} for n in next(polls)]}
+        asked.append(body)
+        return {}
+
+    jl.unload_ollama("http://o", fetch)
+    assert asked == [{"model": "test:large", "keep_alive": 0}] * 2
+
+
+def test_a_model_that_stays_loaded_stops_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(jl.time, "sleep", lambda s: None)
+
+    def fetch(url: str, body: dict[str, Any] | None) -> dict[str, Any]:
+        return {"models": [{"name": "test:large"}]}
+
+    with pytest.raises(jl.LabellingError, match="did not unload test:large"):
+        jl.unload_ollama("http://o", fetch, wait_s=-1.0)

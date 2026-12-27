@@ -16,13 +16,14 @@ labels yet. This change produces them, for free, and checks them. `add-model-rou
 - **Answers (Colab).** `notebooks/judge_and_label.ipynb` runs Ollama on the free T4 and answers with the same
   `llama3.2:1b` and `llama3.2:3b` tags as the gateway. It stops if their digests differ from the Mac's.
 - **Judging (Colab).** `JUDGE_MODEL` (Qwen2.5-7B-Instruct, 4-bit, the only Hugging Face weights) compares the two
-  answers blind, twice, with the order swapped. Both raw verdicts are saved.
+  answers blind, twice, with the order swapped. Both raw verdicts are saved. The config holds every judge prompt by
+  name, so two prompts can be compared on the same answers.
 - **Checkpoints and cache.** Every response is saved to Google Drive in batches of 200, keyed by a hash of model,
   prompt and parameters. A new run repeats nothing already saved. The import copies them all to `data/llm_cache/`.
 - **Import (Mac).** `scripts/import_labels.py` validates the results, derives the labels and stores them in `data/processed/`, with
   the Ollama digests.
-- **Label rule.** 1 when neither verdict prefers the large answer (small twice, small and tie, tie twice), 0 when either
-  does. It is applied at import only, so changing it needs no new Colab run.
+- **Label rule.** 0 only when both verdicts prefer the large answer, else 1. Two verdicts that differ are a pair the
+  judge cannot separate, which counts as a tie. Applied at import only, so changing it needs no new Colab run.
 - **Sealed test labels.** They go to a file of their own, and nothing in this change prints or summarises them. The
   router report in `add-model-router` reads them once.
 - **Label report.** `evals/reports/router_labels.md`: label shares, the rate at which the two orders disagree (the

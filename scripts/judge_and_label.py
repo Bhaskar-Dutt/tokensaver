@@ -163,8 +163,27 @@ class Model:
         return response_key(self.name, self.version, messages, self.params)
 
 
+class Running:
+    """The one model in use. It serves every stage in a row that needs it, so the judge is loaded once."""
+
+    def __init__(self) -> None:
+        self._name: str | None = None
+        self._generator: Generator | None = None
+
+    def get(self, model: Model) -> Generator:
+        if self._generator is None or self._name != model.name:
+            self._generator = None  # let go of the old model before starting the next
+            self._generator = model.start()
+            self._name = model.name
+        return self._generator
+
+
 def generate_missing(
-    stage: str, model: Model, prompts: Iterable[Messages], store: Store
+    stage: str,
+    model: Model,
+    prompts: Iterable[Messages],
+    store: Store,
+    running: Running,
 ) -> None:
     """Generate and save every response not in `store` yet, in the order of `prompts`."""
     todo: dict[str, Messages] = {}
@@ -177,7 +196,7 @@ def generate_missing(
     print(f"{stage}: {total} responses, {len(todo)} to generate", flush=True)
     if not todo:
         return
-    generator = model.start()
+    generator = running.get(model)
     if (generator.model, generator.version) != (model.name, model.version):
         raise LabellingError(
             f"{model.name}: expected version {model.version}, but the running model is "
@@ -294,14 +313,33 @@ def read_pool(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
 
 
 def label_pool(
-    pool_path: Path, out_dir: Path, backend: Backend, limit: int | None = None
+    pool_path: Path,
+    out_dir: Path,
+    backend: Backend,
+    limit: int | None = None,
+    judge_prompt: str | None = None,
 ) -> Path:
-    """Answer, judge and write the results. Only missing responses are generated."""
+    """Answer, judge and write the results. Only missing responses are generated.
+
+    `judge_prompt` judges with another of the pool's judge prompts, to compare them on the same answers.
+    """
     rows, settings = read_pool(pool_path)
     rows = rows[:limit]
     prompts: list[Messages] = [json.loads(row["messages"]) for row in rows]
     store = Store(out_dir / PARTS_DIR)
     judge = settings["judge"]
+    if judge_prompt is not None and judge_prompt != judge["version"]:
+        other = settings.get("other_judges", {}).get(judge_prompt)
+        if other is None:
+            known = sorted({judge["version"], *settings.get("other_judges", {})})
+            raise LabellingError(
+                f"judge prompt {judge_prompt!r} is not in the pool; it has {', '.join(known)}"
+            )
+        judge = other
+        # The results say which prompt made them; the import takes only the pool's own.
+        settings = {**settings, "judge": judge}
+    print(f"judge prompt: {judge['version']}", flush=True)
+    running = Running()
 
     def answer_model(size: str) -> Model:
         name = settings[size]["model"]
@@ -320,8 +358,8 @@ def label_pool(
         lambda: backend.judge(judge["model"], judge["revision"]),
     )
     try:
-        generate_missing("small answers", small, prompts, store)
-        generate_missing("large answers", large, prompts, store)
+        generate_missing("small answers", small, prompts, store, running)
+        generate_missing("large answers", large, prompts, store, running)
         pairs = []
         for row, messages in zip(rows, prompts, strict=True):
             small_text = store.records[small.key(messages)].response
@@ -330,18 +368,19 @@ def label_pool(
             a_b = judge_messages(judge, messages, small_text, large_text)
             b_a = judge_messages(judge, messages, large_text, small_text)
             pairs.append((small_first, *((a_b, b_a) if small_first else (b_a, a_b))))
-        generate_missing("first judgements", judging, (p[1] for p in pairs), store)
-        generate_missing("swapped judgements", judging, (p[2] for p in pairs), store)
+        first, swapped = [p[1] for p in pairs], [p[2] for p in pairs]
+        generate_missing("first judgements", judging, first, store, running)
+        generate_missing("swapped judgements", judging, swapped, store, running)
     finally:
         # A stop on purpose keeps even the responses since the last part file.
         store.save()
 
     results = []
-    for row, messages, (small_first, first, second) in zip(
+    for row, messages, (small_first, one, two) in zip(
         rows, prompts, pairs, strict=True
     ):
         answers = [store.records[m.key(messages)] for m in (small, large)]
-        verdicts = [store.records[judging.key(m)] for m in (first, second)]
+        verdicts = [store.records[judging.key(m)] for m in (one, two)]
         results.append(
             {
                 "query_id": row["query_id"],
@@ -442,6 +481,20 @@ def check_digests(
     return pulled
 
 
+def unload_ollama(
+    base_url: str, fetch: Fetch = http_json, wait_s: float = 60.0
+) -> None:
+    """Unload every Ollama model and wait until none is left, so that the judge has the GPU to itself."""
+    deadline = time.monotonic() + wait_s
+    while loaded := [m["name"] for m in fetch(f"{base_url}/api/ps", None)["models"]]:
+        if time.monotonic() > deadline:
+            raise LabellingError(f"Ollama did not unload {', '.join(loaded)}")
+        for name in loaded:
+            fetch(f"{base_url}/api/generate", {"model": name, "keep_alive": 0})
+        time.sleep(1)
+    print("Ollama models unloaded", flush=True)
+
+
 # --- The judge ----------------------------------------------------------------------------
 
 
@@ -517,13 +570,7 @@ class ColabBackend:
         )
 
     def judge(self, model: str, revision: str) -> Generator:
-        # Free the GPU: the judge and an Ollama model do not both have to fit.
-        loaded = http_json(f"{self._base_url}/api/ps")["models"]
-        for entry in loaded:
-            http_json(
-                f"{self._base_url}/api/generate",
-                {"model": entry["name"], "keep_alive": 0},
-            )
+        unload_ollama(self._base_url)
         return TransformersJudge(model, revision)
 
 
@@ -538,11 +585,15 @@ def main(argv: list[str] | None = None) -> int:
         "--parallel", type=int, default=4, help="Ollama requests at a time"
     )
     parser.add_argument("--limit", type=int, help="only the first N rows (a trial)")
+    parser.add_argument(
+        "--judge-prompt",
+        help="judge with another of the pool's judge prompts (a trial)",
+    )
     args = parser.parse_args(argv)
     try:
         _, settings = read_pool(args.pool)
         backend = ColabBackend(settings, args.ollama, args.parallel)
-        label_pool(args.pool, args.out, backend, args.limit)
+        label_pool(args.pool, args.out, backend, args.limit, args.judge_prompt)
     except LabellingError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

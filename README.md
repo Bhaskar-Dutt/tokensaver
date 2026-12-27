@@ -516,16 +516,23 @@ large one. These steps make the labels, for free (`add-router-labels`):
 2. **Google Drive:** make a folder `tokensaver-router` and upload `data/processed/router_pool.parquet` and
    `scripts/judge_and_label.py`.
 3. **Colab:** open `notebooks/judge_and_label.ipynb`, choose a T4 GPU and run the cells in order. Ollama answers with the
-   gateway's own model tags; a different digest stops the run. Then `JUDGE_MODEL` judges every pair twice, with the answer
-   order swapped. The first run is a trial of 40 rows.
-4. **After a disconnect:** run all cells again. Responses are saved to Drive every 200, and only missing ones are made.
-5. **Mac:** download the Drive folder `labels` (`router_results.parquet` and `parts/`) into `data/raw/router/`, then run
+   gateway's own model tags; a different digest stops the run. Then `JUDGE_MODEL` judges every pair twice, with the
+   answer order swapped. The first run is a trial of 120 rows, which holds the same mix of splits and sources as the
+   whole pool, and it judges them with both judge prompts.
+4. **Judge prompt (once):** copy the trial's `results_v1.parquet`, `results_v2.parquet` and `parts/` into
+   `data/raw/router/trial/`, run `make router-judge-trial-export`, judge the 30 blind pairs in
+   `evals/datasets/router_judge_trial.csv`, and run `make router-judge-trial-score`. Set `judge_prompt` in
+   `config/router_labelling.yaml` to the prompt that agrees with you more, then run `make router-pool` again.
+5. **After a disconnect:** run all cells again. Responses are saved to Drive every 200, and only missing ones are made.
+6. **Mac:** download the Drive folder `labels` (`router_results.parquet` and `parts/`) into `data/raw/router/`, then run
    `make router-import`. It checks everything before it writes anything.
-6. **Reviewer:** fill in `your_verdict` (A, B or TIE) for the 50 rows of `evals/datasets/router_human_labels.csv`, all from
-   train and validation. Then run `make router-label-report`, which writes `evals/reports/router_labels.md`.
+7. **Reviewer:** fill in `your_verdict` (A, B or TIE) for the 50 rows of `evals/datasets/router_human_labels.csv`, all from
+   train and validation, and none of them a pair you have already seen. Then run `make router-label-report`, which writes
+   `evals/reports/router_labels.md`.
 
-A label is 1 when neither judgement prefers the large answer (small twice, small and tie, or tie twice), and 0 when at
-least one does. The share of pairs whose two judgements name different winners is the position-bias figure. Colab saves
+A label is 0 only when both judgements prefer the large answer, else 1: the two judgements differ in nothing but the
+order of the answers, so a pair they disagree about is one the judge cannot separate, which counts as a tie. The share
+of pairs whose two judgements name different winners is the position-bias figure. Colab saves
 only the raw verdicts and the import derives the labels, so a changed rule needs no new Colab run. Test labels are sealed in
 `data/processed/router_labels_test.parquet`: nothing here evaluates on them, and only the router report of
 `add-model-router` reads them, once. The prompts and seeds are in `config/router_labelling.yaml`. Labels and responses are

@@ -53,9 +53,17 @@ class LabellingConfig(_Strict):
     pool_seed: int
     order_seed: int
     sheet_seed: int
+    trial_sheet_seed: int
+    shown_pairs: list[str]
     answer: AnswerConfig
     bitext_system_prompt: str
-    judge: JudgeConfig
+    # Which of `judges` the labels use; the others are there to be compared on the same answers.
+    judge_prompt: str
+    judges: dict[str, JudgeConfig]
+
+    @property
+    def judge(self) -> JudgeConfig:
+        return self.judges[self.judge_prompt]
 
 
 def load_config(path: Path = DEFAULT_CONFIG) -> LabellingConfig:
@@ -70,9 +78,15 @@ def load_config(path: Path = DEFAULT_CONFIG) -> LabellingConfig:
             for e in exc.errors()
         )
         raise LabellingConfigError(f"{path}: {problems}") from exc
-    for name in ("{conversation}", "{answer_a}", "{answer_b}"):
-        if config.judge.user_prompt.count(name) != 1:
-            raise LabellingConfigError(
-                f"{path}: judge.user_prompt must hold {name} exactly once"
-            )
+    if config.judge_prompt not in config.judges:
+        raise LabellingConfigError(
+            f"{path}: judge_prompt is {config.judge_prompt!r}, which is not one of "
+            f"{', '.join(sorted(config.judges)) or 'the judges listed'}"
+        )
+    for version, judge in config.judges.items():
+        for name in ("{conversation}", "{answer_a}", "{answer_b}"):
+            if judge.user_prompt.count(name) != 1:
+                raise LabellingConfigError(
+                    f"{path}: judges.{version}.user_prompt must hold {name} exactly once"
+                )
     return config
