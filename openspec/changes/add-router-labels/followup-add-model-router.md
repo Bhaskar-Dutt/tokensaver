@@ -8,11 +8,17 @@ For the proposal that follows once `add-router-labels` is archived. Not part of 
   requests answered without account data (`signed_out`) go through the router like static ones.
 - Test labels are read once, by the router report only. `add-router-labels` exported and labelled them but evaluated
   nothing on them.
-- Label 0: both swapped verdicts prefer the large answer. Label 1: every other valid pair; verdicts that differ are a tie.
+- Label 1: the small answer is as good as the large one, label 0: it is not. The rule depends on the judging method that
+  passes the trust gate; the label report names it.
 - Three routers: a length/keyword rule, logistic regression on embeddings, a small MLP. Choose on validation by the
   projected-cost-vs-quality curve.
 - Small when P(small is good) >= threshold, else large. The threshold is read from config. Router failure falls back to
   large. Log the route and probability. Report AUC and the curve in `evals/reports/`.
+
+## Licence
+- The router is trained on labels made from Llama 3.2 outputs. If the trained router is ever distributed, which includes
+  committing it to a public repository, the Llama 3.2 Community License asks for a model name that starts with "Llama".
+  Decide the name, or keep the model out of git.
 
 ## Proposed, still to be reviewed
 - Fit routers and their hyperparameters on train only. Quality floor: 95% of answers as good as the large model's. The

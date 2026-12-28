@@ -1,4 +1,4 @@
-"""Answer the router's query pool with both Ollama models, then judge every pair blind in both orders (add-router-labels).
+"""Answer the router's query pool with both Ollama models, then judge the answers blind (add-router-labels).
 
 Runs in Colab, started by notebooks/judge_and_label.ipynb:
 
@@ -11,7 +11,8 @@ Every response is a record keyed by a hash of (model, version, prompt, params). 
 a disconnect loses at most 200 responses, and a new run generates only what is missing. The parts are also the response
 cache that `make router-import` copies into data/llm_cache/.
 
-It saves both raw verdicts of every pair and which answer was A first; `make router-import` derives the labels from them.
+The judge's `method` in the pool decides what it sees: a pair in both orders (`verdict`, `probabilities`), or one answer
+at a time (`rubric`). It saves the raw replies; `make router-import` derives the labels from them.
 It prints progress only, never an answer or a verdict: some rows are test queries.
 """
 
@@ -26,7 +27,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -242,23 +243,41 @@ def conversation_text(messages: Messages) -> str:
     return "\n\n".join(f"[{m['role']}]\n{m['content']}" for m in messages)
 
 
+def fill(template: str, values: Mapping[str, str]) -> str:
+    """One pass, so a placeholder inside a value is left as it is."""
+    names = "|".join(values)
+    return re.sub(rf"\{{({names})\}}", lambda match: values[match[1]], template)
+
+
 def judge_messages(
     judge: Mapping[str, Any], messages: Messages, answer_a: str, answer_b: str
 ) -> Messages:
-    filled = {
+    values = {
         "conversation": conversation_text(messages),
         "answer_a": answer_a,
         "answer_b": answer_b,
     }
-    # One pass, so a placeholder inside an answer is left as it is.
-    prompt = re.sub(
-        r"\{(conversation|answer_a|answer_b)\}",
-        lambda match: filled[match[1]],
-        judge["user_prompt"],
-    )
     return [
         {"role": "system", "content": judge["system_prompt"]},
-        {"role": "user", "content": prompt},
+        {"role": "user", "content": fill(judge["user_prompt"], values)},
+    ]
+
+
+def grade_messages(
+    judge: Mapping[str, Any], messages: Messages, answer: str, reference: str | None
+) -> Messages:
+    """The rubric prompt for one answer. It does not say that there is another answer."""
+    shown = ""
+    if reference:
+        shown = fill(judge["reference_prompt"], {"reference": reference}) + "\n\n"
+    values = {
+        "conversation": conversation_text(messages),
+        "reference": shown,
+        "answer": answer,
+    }
+    return [
+        {"role": "system", "content": judge["system_prompt"]},
+        {"role": "user", "content": fill(judge["user_prompt"], values)},
     ]
 
 
@@ -287,6 +306,11 @@ RESULT_SCHEMA = pa.schema(
         *(
             pa.field(name, pa.string(), nullable=False)
             for name in ("small_key", "large_key", "verdict_1_key", "verdict_2_key")
+        ),
+        # Method `rubric` only, for the pool's `repeat_rows`: the second grades of both answers.
+        *(
+            pa.field(name, pa.string())
+            for name in ("repeat_1", "repeat_2", "repeat_1_key", "repeat_2_key")
         ),
     ]
 )
@@ -339,6 +363,8 @@ def label_pool(
         # The results say which prompt made them; the import takes only the pool's own.
         settings = {**settings, "judge": judge}
     print(f"judge prompt: {judge['version']}", flush=True)
+    rubric = judge.get("method") == "rubric"
+    repeat_rows = set(settings.get("repeat_rows", ())) if rubric else set()
     running = Running()
 
     def answer_model(size: str) -> Model:
@@ -357,6 +383,8 @@ def label_pool(
         judge["params"],
         lambda: backend.judge(judge["model"], judge["revision"]),
     )
+    # Same judge, but a key of its own, so the second grade is not read back from the first.
+    judging_again = replace(judging, params={**judge["params"], "repeat": 2})
     try:
         generate_missing("small answers", small, prompts, store, running)
         generate_missing("large answers", large, prompts, store, running)
@@ -365,12 +393,30 @@ def label_pool(
             small_text = store.records[small.key(messages)].response
             large_text = store.records[large.key(messages)].response
             small_first = small_goes_first(settings["order_seed"], row["query_id"])
+            if rubric:
+                # The replies are the grades of the small and the large answer; no order is involved.
+                one, two = (
+                    grade_messages(judge, messages, text, row.get("reference"))
+                    for text in (small_text, large_text)
+                )
+                pairs.append((small_first, one, two))
+                continue
             a_b = judge_messages(judge, messages, small_text, large_text)
             b_a = judge_messages(judge, messages, large_text, small_text)
             pairs.append((small_first, *((a_b, b_a) if small_first else (b_a, a_b))))
         first, swapped = [p[1] for p in pairs], [p[2] for p in pairs]
-        generate_missing("first judgements", judging, first, store, running)
-        generate_missing("swapped judgements", judging, swapped, store, running)
+        stages = ("small", "large") if rubric else ("first", "swapped")
+        generate_missing(f"{stages[0]} judgements", judging, first, store, running)
+        generate_missing(f"{stages[1]} judgements", judging, swapped, store, running)
+        # Backwards, so that each prompt shares its batch with other prompts than the first time.
+        again = [
+            messages
+            for row, pair in zip(rows, pairs, strict=True)
+            if row["query_id"] in repeat_rows
+            for messages in pair[1:]
+        ][::-1]
+        if again:
+            generate_missing("repeated grades", judging_again, again, store, running)
     finally:
         # A stop on purpose keeps even the responses since the last part file.
         store.save()
@@ -381,6 +427,12 @@ def label_pool(
     ):
         answers = [store.records[m.key(messages)] for m in (small, large)]
         verdicts = [store.records[judging.key(m)] for m in (one, two)]
+        repeats = [
+            store.records[judging_again.key(m)]
+            if row["query_id"] in repeat_rows
+            else None
+            for m in (one, two)
+        ]
         results.append(
             {
                 "query_id": row["query_id"],
@@ -399,6 +451,10 @@ def label_pool(
                 "large_key": answers[1].key,
                 "verdict_1_key": verdicts[0].key,
                 "verdict_2_key": verdicts[1].key,
+                "repeat_1": repeats[0] and repeats[0].response,
+                "repeat_2": repeats[1] and repeats[1].response,
+                "repeat_1_key": repeats[0] and repeats[0].key,
+                "repeat_2_key": repeats[1] and repeats[1].key,
             }
         )
     metadata = {
@@ -498,6 +554,27 @@ def unload_ollama(
 # --- The judge ----------------------------------------------------------------------------
 
 
+def in_halves(
+    run: Callable[[Sequence[Messages]], list[Reply]],
+    prompts: Sequence[Messages],
+    out_of_memory: type[Exception],
+    free: Callable[[], None],
+) -> list[Reply]:
+    """`run(prompts)`; a batch that does not fit on the GPU is split until it does."""
+    try:
+        return run(prompts)
+    except out_of_memory as exc:
+        if len(prompts) == 1:
+            raise LabellingError("one prompt alone does not fit on the GPU") from exc
+    free()
+    half = len(prompts) // 2
+    return [
+        reply
+        for part in (prompts[:half], prompts[half:])
+        for reply in in_halves(run, part, out_of_memory, free)
+    ]
+
+
 class TransformersJudge:
     """The judge in 4-bit, answering greedily. Needs a CUDA GPU and bitsandbytes."""
 
@@ -528,6 +605,17 @@ class TransformersJudge:
     def generate(
         self, prompts: Sequence[Messages], params: Mapping[str, Any]
     ) -> list[Reply]:
+        cuda = self._torch.cuda
+        return in_halves(
+            lambda part: self._generate(part, params),
+            prompts,
+            cuda.OutOfMemoryError,
+            cuda.empty_cache,
+        )
+
+    def _generate(
+        self, prompts: Sequence[Messages], params: Mapping[str, Any]
+    ) -> list[Reply]:
         texts = [
             self._tokenizer.apply_chat_template(
                 m, tokenize=False, add_generation_prompt=True
@@ -537,8 +625,12 @@ class TransformersJudge:
         inputs = self._tokenizer(
             texts, return_tensors="pt", padding=True, add_special_tokens=False
         ).to("cuda")
+        words = params.get("read")
+        extra: dict[str, Any] = {}
+        if "repetition_penalty" in params:
+            extra["repetition_penalty"] = params["repetition_penalty"]
         with self._torch.inference_mode():
-            output = self._model.generate(
+            made = self._model.generate(
                 **inputs,
                 do_sample=False,
                 temperature=None,
@@ -546,15 +638,29 @@ class TransformersJudge:
                 top_k=None,
                 max_new_tokens=params["max_tokens"],
                 pad_token_id=self._tokenizer.pad_token_id,
+                return_dict_in_generate=True,
+                output_logits=bool(words),
+                **extra,
             )
-        new = output[:, inputs["input_ids"].shape[1] :]
+        lengths = [int(mask.sum()) for mask in inputs["attention_mask"]]
+        if words:
+            # Each word is known by its first token: "A", "B" and the "T" of "TIE".
+            ids = [
+                self._tokenizer.encode(w, add_special_tokens=False)[0] for w in words
+            ]
+            if len(set(ids)) != len(words):
+                raise LabellingError(f"{words} do not start with different tokens")
+            chances = made.logits[0].float().softmax(-1)[:, ids].tolist()
+            return [
+                Reply(json.dumps(dict(zip(words, row, strict=True))), length, 1)
+                for row, length in zip(chances, lengths, strict=True)
+            ]
+        new = made.sequences[:, inputs["input_ids"].shape[1] :]
         replies = self._tokenizer.batch_decode(new, skip_special_tokens=True)
         pad = self._tokenizer.pad_token_id
         return [
-            Reply(text, int(mask.sum()), int((row != pad).sum()))
-            for text, mask, row in zip(
-                replies, inputs["attention_mask"], new, strict=True
-            )
+            Reply(text, length, int((row != pad).sum()))
+            for text, length, row in zip(replies, lengths, new, strict=True)
         ]
 
 

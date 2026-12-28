@@ -14,8 +14,11 @@ from pydantic import ValidationError
 
 from tokensaver.data.embed import MissingEmbedding
 from tokensaver.data.revisions import sha256_file
+from tokensaver.router.labels import read_sheet
 from tokensaver.router.pool import SPLITS, count_by, export, read_ollama
 from tokensaver.router.settings import DEFAULT_CONFIG, LabelSettings, load_config
+
+TRIAL_SHEET = Path("evals/datasets/router_judge_trial.csv")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -23,6 +26,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--out", type=Path)
+    parser.add_argument(
+        "--trial-sheet",
+        type=Path,
+        default=TRIAL_SHEET,
+        help="its rows are graded twice by the rubric judge",
+    )
     args = parser.parse_args(argv)
     out = args.out or args.data_dir / "processed" / "router_pool.parquet"
 
@@ -34,7 +43,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config = load_config(args.config)
         ollama = read_ollama(settings.ollama_base_url)
-        pool = export(args.data_dir, settings, config, ollama, out)
+        repeat = (
+            [r["query_id"] for r in read_sheet(args.trial_sheet)]
+            if args.trial_sheet.exists()
+            else []
+        )
+        pool = export(args.data_dir, settings, config, ollama, out, repeat_rows=repeat)
     except (ValueError, MissingEmbedding, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

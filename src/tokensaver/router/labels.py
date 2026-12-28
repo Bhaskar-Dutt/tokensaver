@@ -21,7 +21,13 @@ import pyarrow.parquet as pq
 
 from tokensaver.data.pipeline import write_parquet_atomic
 from tokensaver.data.revisions import sha256_file
-from tokensaver.router.gate import check_gate
+from tokensaver.router.gate import HUMAN_ROWS, check_gate
+from tokensaver.router.judging import (
+    CHECKS,
+    read_grade,
+    read_judgement,
+    verdict_winner,
+)
 from tokensaver.router.pool import read_settings
 from tokensaver.router.settings import LabelSettings
 
@@ -32,7 +38,6 @@ RESULTS_METADATA = b"router_results"
 LABELS_METADATA = b"router_labels"
 MAX_INVALID_SHARE = 0.05
 TUNING_SPLITS = ("train", "validation")
-SHEET_ROWS = 50
 SHEET_COLUMNS = ["query_id", "prompt", "answer_a", "answer_b", "your_verdict"]
 
 TEXT, INTEGER, BOOLEAN = pa.string(), pa.int64(), pa.bool_()
@@ -53,12 +58,19 @@ RESULT_COLUMNS: dict[str, pa.DataType] = {
     "large_key": TEXT,
     "verdict_1_key": TEXT,
     "verdict_2_key": TEXT,
+    # Null except for rows that the rubric judge graded twice.
+    "repeat_1": TEXT,
+    "repeat_2": TEXT,
+    "repeat_1_key": TEXT,
+    "repeat_2_key": TEXT,
 }
 RESPONSES = {
     "small_key": "small_answer",
     "large_key": "large_answer",
     "verdict_1_key": "verdict_1",
     "verdict_2_key": "verdict_2",
+    "repeat_1_key": "repeat_1",
+    "repeat_2_key": "repeat_2",
 }
 RECORD_COLUMNS: dict[str, pa.DataType] = {
     **dict.fromkeys(
@@ -82,6 +94,10 @@ LABEL_SCHEMA = pa.schema(
         ("large_input_tokens", INTEGER),
         ("large_output_tokens", INTEGER),
         ("small_first", BOOLEAN),
+        # The judge's raw replies. For the rubric judge: the grades of the small and the large answer.
+        ("verdict_1", TEXT),
+        ("verdict_2", TEXT),
+        # The winner in each order; null for the rubric judge, which compares no pair.
         ("winner_1", TEXT),
         ("winner_2", TEXT),
         ("label", INTEGER),
@@ -91,23 +107,6 @@ LABEL_SCHEMA = pa.schema(
 
 class LabelError(ValueError):
     """A check failed. The message starts with the check's name; nothing was written."""
-
-
-def verdict_winner(verdict: str, small_is_a: bool) -> str | None:
-    word = verdict.strip().strip(".!\"'*").upper()
-    names = {"A": ("large", "small"), "B": ("small", "large"), "TIE": ("tie", "tie")}
-    return names[word][small_is_a] if word in names else None
-
-
-def label_of(first: str | None, second: str | None) -> int | None:
-    """0 only when both judgements prefer the large answer, else 1; None when either is invalid.
-
-    The two judgements differ in nothing but the order of the answers, so a pair that comes out differently is a pair the
-    judge cannot separate: it counts as a tie, which is label 1 (design decision 5).
-    """
-    if first is None or second is None:
-        return None
-    return int((first, second) != ("large", "large"))
 
 
 # --- Validation ---------------------------------------------------------------------------
@@ -185,13 +184,17 @@ def check_results(
     ordered = [by_id[row["query_id"]] for row in pool]
 
     for result in ordered:
-        first = verdict_winner(result["verdict_1"], result["small_first"])
-        second = verdict_winner(result["verdict_2"], not result["small_first"])
+        judged = read_judgement(
+            wanted["judge"],
+            result["verdict_1"],
+            result["verdict_2"],
+            result["small_first"],
+        )
         result.update(
-            winner_1=first,
-            winner_2=second,
-            label=label_of(first, second),
-            invalid=first is None or second is None,
+            winner_1=judged.first,
+            winner_2=judged.second,
+            label=judged.label,
+            invalid=judged.label is None,
         )
 
     # Checked apart, so that the message about test rows can stay silent on how they were judged.
@@ -240,6 +243,8 @@ def check_records(
     for result in results:
         for key_column, text_column in RESPONSES.items():
             key = result[key_column]
+            if key is None:  # not graded twice
+                continue
             record = found.get(key)
             if record is None:
                 raise LabelError(
@@ -339,15 +344,16 @@ def write_sheet(
     labels: Sequence[Mapping[str, Any]],
     seed: int,
     path: Path,
+    count: int,
     exclude: Collection[str] = (),
 ) -> bool:
-    """A new blind sheet of `SHEET_ROWS` train and validation rows; False when the sheet holds a verdict already."""
+    """A new blind sheet of `count` train and validation rows; False when the sheet holds a verdict already."""
     if has_verdict(path):
         return False
-    write_rows(
-        [sheet_row(r, seed) for r in blind_rows(labels, seed, SHEET_ROWS, exclude)],
-        path,
-    )
+    rows = blind_rows(labels, seed, count, exclude)
+    if len(rows) < count:
+        raise LabelError(f"sheet: only {len(rows)} rows are left for {count}")
+    write_rows([sheet_row(r, seed) for r in rows], path)
     return True
 
 
@@ -356,7 +362,6 @@ class Imported:
     tuning_rows: int
     tuning_invalid: int
     cached_responses: int
-    sheet_written: bool
 
 
 def import_labels(
@@ -366,12 +371,9 @@ def import_labels(
     settings: LabelSettings,
     processed: Path,
     cache_dir: Path,
-    sheet: Path,
-    sheet_seed: int,
     gate: Path,
-    exclude: Collection[str] = (),
 ) -> Imported:
-    """Check everything first, then store the responses, both labels files and the reviewer's sheet."""
+    """Check everything first, then store the responses and both labels files."""
     pool, results, labelling = check_results(pool_path, results_path, settings)
     check_gate(labelling["judge"], gate)
     records = check_records(parts, results)
@@ -401,9 +403,8 @@ def import_labels(
         write_parquet_atomic(
             pa.Table.from_pylist(rows, schema=schema), processed / name
         )
-    written = write_sheet(labels, sheet_seed, sheet, exclude)
     tuning = sum(r["split"] in TUNING_SPLITS for r in labels)
-    return Imported(tuning, sum(invalid[s] for s in TUNING_SPLITS), cached, written)
+    return Imported(tuning, sum(invalid[s] for s in TUNING_SPLITS), cached)
 
 
 # --- The report ---------------------------------------------------------------------------
@@ -431,7 +432,7 @@ def human_agreement(
 ) -> Agreement:
     """How often the reviewer's verdict and the judge's label agree on "the small answer is as good"."""
     if not sheet.exists():
-        return Agreement(0, SHEET_ROWS)
+        return Agreement(0, HUMAN_ROWS)
     rows = read_sheet(sheet)
     by_id = {r["query_id"]: r for r in labels}
     pairs: list[tuple[int, int]] = []
@@ -442,7 +443,7 @@ def human_agreement(
         label = by_id.get(row["query_id"])
         small_is_a = a_is_small(seed, row["query_id"])
         shown = row["answer_a"] if small_is_a else row["answer_b"]
-        if label is None or not same_text(shown, label["small_answer"]):
+        if label is not None and not same_text(shown, label["small_answer"]):
             raise LabelError(
                 f"sheet: row {row['query_id']} was judged on other answers than the current labels"
             )
@@ -451,7 +452,9 @@ def human_agreement(
             raise LabelError(
                 f"sheet: the verdict of {row['query_id']} is {verdict!r}, not A, B or TIE"
             )
-        pairs.append((int(who != "large"), label["label"]))
+        human = int(who != "large")
+        # A row left out as invalid has no label; it counts as a disagreement.
+        pairs.append((human, 1 - human if label is None else label["label"]))
     if len(pairs) < len(rows) or not rows:
         return Agreement(len(pairs), max(len(rows), 1))
     agreed = sum(human == judge for human, judge in pairs)
@@ -464,6 +467,73 @@ def human_agreement(
 
 def _share(part: int, whole: int) -> str:
     return f"{part / whole:.1%} ({part} of {whole})" if whole else "no rows"
+
+
+RULES = {
+    "verdict": [
+        "Every pair is judged twice, with the answer order swapped. Label 0 only when both judgements prefer the large",
+        "answer. A pair the two judgements disagree about is one the judge cannot separate: it counts as a tie, so label 1.",
+    ],
+    "rubric": [
+        "Each answer is graded on its own, pass or fail on four checks. Label 1 when the small answer passes every check",
+        "that the large one passes, else label 0.",
+    ],
+    "probabilities": [
+        "The judge's probabilities of A, B and tie are averaged over both answer orders. Label 0 only when the preference",
+        "for the large answer is above the margin.",
+    ],
+}
+
+
+def _method_lines(
+    judge: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]
+) -> list[str]:
+    """What there is to say about the judge itself: pass rates, or the effect of the answer order."""
+    n = len(rows)
+    if judge.get("method") == "rubric":
+        lines = [
+            "## Checks passed",
+            "",
+            "| Check | Small model | Large model |",
+            "|---|---|---|",
+        ]
+        grades = [
+            (read_grade(r["verdict_1"]) or {}, read_grade(r["verdict_2"]) or {})
+            for r in rows
+        ]
+        for check in CHECKS:
+            small, large = (sum(g[i].get(check, False) for g in grades) for i in (0, 1))
+            lines.append(f"| {check} | {_share(small, n)} | {_share(large, n)} |")
+        return lines
+
+    kinds = Counter(
+        frozenset((r["winner_1"], r["winner_2"]))
+        for r in rows
+        if r["winner_1"] != r["winner_2"]
+    )
+    same_place = [
+        r for r in rows if {r["winner_1"], r["winner_2"]} == {"small", "large"}
+    ]
+    first = sum((r["winner_1"] == "small") == r["small_first"] for r in same_place)
+    if judge.get("method") == "probabilities":
+        note = f"The label uses the average of both, with margin {judge['margin']}."
+        same = ""
+    else:
+        note = "All of these count as a tie, so label 1."
+        zeros = sum(r["label"] == 0 for r in rows)
+        same = f"; of those, both large {_share(zeros, n)}, which is every label 0"
+    return [
+        "## Position bias",
+        "",
+        f"- **The two judgements differ: {_share(kinds.total(), n)}.** {note}",
+        (
+            f"- Small once and large once, so the same place was picked both times: {_share(len(same_place), n)}; "
+            f"the first answer {first} times, the second {len(same_place) - first}."
+        ),
+        f"- Small once and tie once: {_share(kinds[frozenset(('small', 'tie'))], n)}.",
+        f"- Large once and tie once: {_share(kinds[frozenset(('large', 'tie'))], n)}.",
+        f"- Both judgements the same: {_share(n - kinds.total(), n)}{same}.",
+    ]
 
 
 def build_report(processed: Path, sheet: Path, sheet_seed: int) -> str:
@@ -483,8 +553,7 @@ def build_report(processed: Path, sheet: Path, sheet_seed: int) -> str:
         "Written by `make router-label-report` (add-router-labels). Train and validation rows only: test labels are sealed",
         "until the router report of `add-model-router`. No cost is involved: free Colab and local tools only.",
         "",
-        "Every pair is judged twice, with the answer order swapped. Label 0 only when both judgements prefer the large",
-        "answer. A pair the two judgements disagree about is one the judge cannot separate: it counts as a tie, so label 1.",
+        *RULES[made["judge"].get("method", "verdict")],
         "",
         f"- Small model: `{made['small']['model']}` (Ollama digest `{made['small']['digest']}`)",
         f"- Large model: `{made['large']['model']}` (Ollama digest `{made['large']['digest']}`)",
@@ -517,35 +586,13 @@ def build_report(processed: Path, sheet: Path, sheet_seed: int) -> str:
                     chosen,
                 )
 
-    n = len(rows)
-    kinds = Counter(
-        frozenset((r["winner_1"], r["winner_2"]))
-        for r in rows
-        if r["winner_1"] != r["winner_2"]
-    )
-    same_place = [
-        r for r in rows if {r["winner_1"], r["winner_2"]} == {"small", "large"}
-    ]
-    first = sum((r["winner_1"] == "small") == r["small_first"] for r in same_place)
     lines += [
         "",
-        "## Position bias",
-        "",
-        f"- **The two judgements differ: {_share(kinds.total(), n)}.** All of these count as a tie, so label 1.",
-        (
-            f"- Small once and large once, so the same place was picked both times: {_share(len(same_place), n)}; "
-            f"the first answer {first} times, the second {len(same_place) - first}."
-        ),
-        f"- Small once and tie once: {_share(kinds[frozenset(('small', 'tie'))], n)}.",
-        f"- Large once and tie once: {_share(kinds[frozenset(('large', 'tie'))], n)}.",
-        (
-            f"- Both judgements the same: {_share(n - kinds.total(), n)}; of those, both large "
-            f"{_share(sum(r['label'] == 0 for r in rows), n)}, which is every label 0."
-        ),
+        *_method_lines(made["judge"], rows),
         "",
         "## Invalid judgements",
         "",
-        "Rows with a reply other than A, B or TIE are left out: "
+        "Rows with a reply that cannot be read are left out: "
         + ", ".join(f"{s} {invalid[s]}" for s in TUNING_SPLITS)
         + f" (limit {MAX_INVALID_SHARE:.0%}).",
         "",

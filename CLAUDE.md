@@ -100,12 +100,14 @@ guardrails, reliability, evals, observability.
     router report of `add-model-router` reads the test labels (`data/processed/router_labels_test.parquet`), once.
     Never open, print or summarise them otherwise, nor the test rows of `data/raw/router/` or `data/llm_cache/router/`.
 - Router labels, reviewer only: NEVER write a verdict in `evals/datasets/router_human_labels.csv` or
-  `evals/datasets/router_judge_trial.csv`. Label 0 only when both judgements (answer order swapped) prefer the large
-  answer, else 1: two judgements that differ are a tie. Derived at import only. A pair the reviewer has already seen
+  `evals/datasets/router_judge_trial.csv`. Label 1: the small answer is as good; each judging method's rule is in
+  `src/tokensaver/router/judging.py`. Derived at import only. A pair the reviewer has already seen
   with its model names is listed in `shown_pairs` and kept out of both sheets.
-- Judge trust gate: a judge prompt may label only with <= 25% inconsistent rows and >= 70% agreement with the reviewer's
-  30 verdicts on the 120-row trial. NEVER change these limits or edit `evals/reports/router_judge_gate.json` by hand; only
-  `make router-judge-trial-score` writes it. If no prompt passes, stop and report.
+- Judge trust gate: a judge may label only with >= 70% agreement with 30 verdicts by Claude on the 120-row trial (call it
+  "agreement with a Claude reference"), <= 25% inconsistent rows (`verdict`) or >= 90% identical repeat grades (`rubric`),
+  and then >= 70% agreement with the reviewer's 50 verdicts, before the full run. Only the winner meets those 50. NEVER
+  change these limits, tune the margin after a run, or edit `evals/reports/router_judge_gate.json` by hand; only
+  `make router-judge-trial-score` writes it. If no judge passes, stop and report.
 - The final replay set (`data/processed/replay_test.parquet`) holds out 3,000 queries (2,000 Bitext, 1,000 Arena);
   `make final-eval` replays its 1,000-query `in_final_replay` subset. It is never used by PR or nightly evals.
 - `data/splits/manifest.parquet` is the record of the splits. Never delete or regenerate it without the reviewer's
@@ -138,7 +140,7 @@ make up | make up-obs | make down | make db-migrate | make run | make test | mak
 make bench-prompt-cache (needs `make run` and the `bench` tenant's key in TOKENSAVER_API_KEY)
 make data-live-vocabulary | make data-live-synthetic (needs Ollama) | make train-live-data | make eval-live-data
 make router-pool (needs Ollama running) | Colab: notebooks/judge_and_label.ipynb | make router-import | make router-label-report
-make router-judge-trial-export | make router-judge-trial-score (compares the judge prompts against the reviewer)
+make router-judge-trial-export | make router-human-sheet | make router-judge-trial-score (the trust gate for judges)
 make data-bitext (download the Bitext dataset at its pinned revision into data/raw/bitext/)
 make data (pinned downloads of all datasets, then prepare, embed and split; SEED ?= 42; peak memory under 2 GiB per step)
 uv run tokensaver okf verify <concept> --by <name> | uv run tokensaver okf unverify <concept> (reviewer only, interactive)

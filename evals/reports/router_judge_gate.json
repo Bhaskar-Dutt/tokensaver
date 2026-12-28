@@ -1,0 +1,28 @@
+{
+  "prompts": [
+    {
+      "version": "v1",
+      "method": "verdict",
+      "judge_sha256": "47f15f4dab62d9dcdfd904c0dee307817732c38a9949126ed813028629e066c2",
+      "rows": 102,
+      "inconsistent": 43,
+      "repeated": 0,
+      "identical": 0,
+      "judged": 30,
+      "agreed": 18
+    },
+    {
+      "version": "v2",
+      "method": "verdict",
+      "judge_sha256": "46352772fc1146727cccca4f22a2c2e92476986b009bc6f2d00fbecfa6ddc21a",
+      "rows": 102,
+      "inconsistent": 50,
+      "repeated": 0,
+      "identical": 0,
+      "judged": 30,
+      "agreed": 14
+    }
+  ],
+  "chosen": null,
+  "human": null
+}

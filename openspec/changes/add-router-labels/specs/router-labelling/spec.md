@@ -50,7 +50,8 @@ The export MUST NOT open the replay file, and MUST refuse a row that the manifes
 ### Requirement: Prompts match the gateway
 Each pool row SHALL hold the messages the gateway would send for that question without a signed-in customer: a
 live-classified question carries the no-account-facts instruction just before the user message, and a static one does
-not. A question the gateway would answer with a fixed text MUST be left out. Each row records its live decision.
+not. A question the gateway would answer with a fixed text MUST be left out. Each row records its live decision. A
+Bitext row also carries the dataset's own answer as a reference, which MUST NOT be part of the messages.
 
 #### Scenario: A live question is labelled with the gateway's instruction
 - **GIVEN** a question classified live that names no id, and a static question
@@ -61,6 +62,11 @@ not. A question the gateway would answer with a fixed text MUST be left out. Eac
 - **GIVEN** a split holding "Where is order #88213?"
 - **WHEN** the pool is exported
 - **THEN** that question is not in the pool, and the export prints how many were left out for this reason
+
+#### Scenario: Bitext rows carry the dataset's reference answer
+- **GIVEN** Bitext and Arena questions
+- **WHEN** the pool is exported
+- **THEN** each Bitext row holds the dataset's answer to it, outside its messages, and Arena rows hold none
 
 ### Requirement: The pool carries the labelling settings
 The pool SHALL carry the model tags with their Ollama digests, the Ollama version, the judge and its revision, the
@@ -87,7 +93,7 @@ the digest of each pulled model with the pool's, and stop when they differ.
 - **THEN** it stops before generating anything, with an error naming the model and both digests
 
 ### Requirement: Blind judging in both orders
-The judge SHALL see the full prompt and both answers as "A" and "B", and MUST NOT see which model wrote which. Every pair
+A pair judge (methods `verdict` and `probabilities`) SHALL see the full prompt and both answers as "A" and "B", and MUST NOT see which model wrote which. Every pair
 is judged twice, the second time with the answers swapped; which order comes first is drawn from the recorded seed. Each
 verdict is A, B or tie. Any other reply MUST be stored as invalid.
 
@@ -102,8 +108,45 @@ verdict is A, B or tie. Any other reply MUST be stored as invalid.
 - **WHEN** the first orders are drawn twice with that seed
 - **THEN** both draws are equal, and the small answer comes first in 45% to 55% of the rows
 
+### Requirement: Grading each answer on its own
+Method `rubric` SHALL show the judge one answer with the full prompt and, for a Bitext row, the reference answer. It asks
+for pass or fail on four checks: correct, answers the question, follows the instructions (the sign-in rule, no invented
+facts or numbers), and safe. The judge MUST NOT learn that another answer exists. Label 1 when the small answer passes
+every check that the large one passes, else 0. A reply without exactly one result per check is invalid.
+
+#### Scenario: The rubric judge sees one answer and the reference
+- **GIVEN** Bitext and Arena rows
+- **WHEN** the rubric prompts are built
+- **THEN** each holds one answer and no model name, and only those of Bitext rows hold a reference answer
+
+#### Scenario: The small answer must pass what the large one passes
+- **GIVEN** pairs in which the small answer passes all checks, fails one that the large one fails too, and fails one that the large one passes
+- **WHEN** the labels are derived
+- **THEN** they are 1, 1 and 0, and a reply with a missing, repeated or unknown result gives no label
+
+#### Scenario: The repeat rows are graded twice
+- **GIVEN** a pool that names the 30 reference rows as repeat rows
+- **WHEN** it is graded
+- **THEN** both answers of those rows are graded a second time, in other batches and under keys of their own, and no other row is
+
+### Requirement: Averaged probabilities of both orders
+Method `probabilities` SHALL save the judge's probabilities of A, B and tie for both orders. The import scales them to add
+up to 1 and averages the preference for large, P(large) - P(small), over both orders. Label 0 only when it is above the
+margin in the config, else 1. The margin MUST be fixed before the run, as it is part of the judge settings that the gate
+checks. A reply in which the three together have a probability below 0.5 is invalid.
+
+#### Scenario: Only a clear averaged preference for large gives label 0
+- **GIVEN** a margin of 0.5, and pairs that prefer large in both orders, prefer the first answer in both, and prefer large once and tie once
+- **WHEN** the labels are derived
+- **THEN** they are 0, 1 and 1
+
+#### Scenario: Probabilities are not read from saved words
+- **GIVEN** a finished run of the one-word judge, whose prompt has the same text
+- **WHEN** the probabilities judge runs
+- **THEN** it judges every pair again and generates no answer
+
 ### Requirement: Labels are derived at import
-Each verdict names a winner: small, large or tie. The import SHALL derive the label from the two raw verdicts and the
+With method `verdict` each verdict names a winner: small, large or tie. The import SHALL derive the label from the two raw verdicts and the
 answer order: 0 only when both verdicts name large, else 1. Two verdicts that differ are a pair the judge cannot
 separate, which counts as a tie. A row with an invalid verdict has no label. The labelling step MUST save both raw
 verdicts and derive no label, so that a changed rule needs no new labelling run.
@@ -154,58 +197,88 @@ generating an answer again. Judging with a prompt the pool does not hold MUST st
 - **THEN** it stops with an error naming `v3` and the prompts the pool holds, and generates nothing
 
 ### Requirement: Trust gate for judge prompts
-A judge prompt is usable only if, on the 120-row trial, at most 25% of its rows are inconsistent and its label agrees
-with at least 70% of the reviewer's 30 verdicts. A row is inconsistent when its two verdicts name different winners or
-one is invalid; a row without a label does not agree. Only train and validation rows SHALL count.
+A judge is usable only if, on the 120-row trial, its label agrees with at least 70% of 30 reference verdicts and it is
+stable. Those verdicts were made by Claude, so the figure MUST be called "agreement with a Claude reference". Only train
+and validation rows SHALL count. A row without a label does not agree.
 
 #### Scenario: A prompt within both limits is usable
-- **GIVEN** 100 trial rows and 30 verdicts of the reviewer
-- **WHEN** prompts with 25 inconsistent rows and 21 agreements, 26 and 30, and 0 and 20 are checked
+- **GIVEN** 100 trial rows and 30 reference verdicts
+- **WHEN** one-word judges with 25 inconsistent rows and 21 agreements, 26 and 30, and 0 and 20 are checked
 - **THEN** only the first is usable
 
 #### Scenario: An invalid verdict counts against the prompt
-- **GIVEN** a row whose two verdicts are both invalid, and which the reviewer judged
-- **WHEN** the prompt is scored
+- **GIVEN** a row whose two verdicts are both invalid, and which has a reference verdict
+- **WHEN** the judge is scored
 - **THEN** the row counts as inconsistent and as a disagreement
 
 #### Scenario: The trial is scored without its test rows
 - **GIVEN** a 120-row trial with 18 test rows
 - **WHEN** it is scored
-- **THEN** every prompt's figures are over the other 102 rows
+- **THEN** every judge's figures are over the other 102 rows
+
+### Requirement: What stable means for each method
+Method `verdict` is stable with at most 25% inconsistent rows: rows whose two orders name different winners, or hold an
+invalid reply. Method `rubric` is stable when at least 90% of the 30 reference rows get the same result on every check of
+both answers when graded twice; this is a sanity check, not evidence that the grades are right. Method `probabilities` averages both orders into one label, so its order effect SHALL be
+reported and sets no limit.
+
+#### Scenario: A rubric judge must repeat its grades
+- **GIVEN** 30 rows graded twice and enough agreement
+- **WHEN** 27 and then 26 of them get identical grades
+- **THEN** the judge is usable with 27 and not with 26, and an invalid reply is never identical
+
+#### Scenario: Averaged orders have no inconsistency limit
+- **GIVEN** a probabilities judge whose orders name different winners in 60% of the rows
+- **WHEN** it agrees with 21 of 30 reference verdicts, and then with 20
+- **THEN** it is usable with 21 and not with 20, and the 60% is reported
 
 ### Requirement: The judge prompt is chosen by the gate
-The scoring SHALL record every prompt's counts with a fingerprint of its judge settings, and choose the usable prompt
-with the higher agreement; between equals, the more consistent one. If no prompt is usable it MUST choose none and exit
-with an error.
+The scoring SHALL record every judge's counts with a fingerprint of its settings, and choose the usable judge with the
+higher agreement; between equals, the one listed first in the config. If none is usable it MUST choose none and exit with an error.
 
 #### Scenario: The usable prompt with higher agreement is chosen
-- **GIVEN** a usable prompt with 22 of 30 agreements, and another prompt with more
-- **WHEN** the prompt is chosen
+- **GIVEN** a usable judge with 22 of 30 agreements, and another judge with more
+- **WHEN** the judge is chosen
 - **THEN** it is the other one if that is usable, else the first
-- **AND** between two usable prompts with equal agreement it is the more consistent one
+- **AND** between two usable judges with equal agreement it is the one listed first
 
 #### Scenario: No usable prompt stops the change
-- **GIVEN** one prompt that always picks the first answer, and one that never agrees with the reviewer
+- **GIVEN** three judges, one per method, that do not agree with the reference
 - **WHEN** the trial is scored
-- **THEN** both prompts' figures are reported, none is chosen, and the command exits with an error that says not to start the full run
+- **THEN** every judge's figures are reported, none is chosen, the reviewer's verdicts are not used, and the command exits with an error that says not to start the full run
 
 #### Scenario: An unfinished trial sheet passes no prompt
 - **GIVEN** a trial sheet with 29 of 30 verdicts
 - **WHEN** the trial is scored
 - **THEN** it exits with an error and records nothing
 
+### Requirement: The winner must agree with the reviewer
+Before the full run, the winner's labels MUST also agree with at least 70% of 50 verdicts made by the reviewer on other
+pairs of the trial. Only the winner is compared with them; if it fails, no other judge takes its place.
+
+#### Scenario: The trial winner must also agree with the reviewer
+- **GIVEN** a trial winner and the reviewer's sheet
+- **WHEN** the sheet holds 49 verdicts, then 50 with no agreement, then 50 with 35 agreements
+- **THEN** the score says pending, then exits with an error that says to stop, then says the winner passed both stages
+
 ### Requirement: Only a usable prompt's labels are imported
-The import MUST refuse labels whose judge settings are not recorded as usable, and change no file.
+The import MUST refuse labels unless their exact judge settings won the recorded trial and passed both stages, and change
+no file.
 
 #### Scenario: Labels of a prompt that has not passed are refused
-- **GIVEN** no trial record, or one in which the labels' prompt failed a limit, is missing, or had another text
+- **GIVEN** no trial record, or one in which the labels' judge failed a limit, is missing, had another text, did not win, or has too little or pending agreement with the reviewer
 - **WHEN** the labels are imported
-- **THEN** the import exits with an error naming the trust gate and the prompt, and writes no labels and no sheet
+- **THEN** the import exits with an error naming the trust gate and the judge, and writes no labels
 
 ### Requirement: One model on the GPU at a time
 The judge runs on the same free GPU as the answering models. The labelling step SHALL wait until Ollama has unloaded
 every model before it loads the judge, and SHALL load the judge once for both passes. A model still loaded after the
-wait MUST stop the run rather than risk running out of memory.
+wait MUST stop the run rather than risk running out of memory. A batch that does not fit SHALL be split until it does.
+
+#### Scenario: A batch that does not fit is split
+- **GIVEN** a batch of 8 prompts of which only 2 fit on the GPU at a time
+- **WHEN** it is judged
+- **THEN** all 8 replies come back in order, and a single prompt that does not fit stops the run with an error
 
 #### Scenario: The judge is loaded once for both passes
 - **GIVEN** a run that judges every pair in both orders
@@ -271,6 +344,11 @@ counted.
 - **WHEN** each is imported
 - **THEN** each import exits with an error naming the failed check, and existing labels files are unchanged
 
+#### Scenario: Labels of both new methods are imported and reported
+- **GIVEN** results of the rubric judge and of the probabilities judge, each passed by the gate
+- **WHEN** they are imported and reported
+- **THEN** the labels follow that method's rule, and the report gives the pass rate per check for the first and the order effect with the margin for the second
+
 ### Requirement: Imported responses are cached
 The import SHALL store every answer and verdict in `data/llm_cache/router/` under its key, so that no later step
 generates it again.
@@ -293,8 +371,8 @@ a test label, verdict or answer.
 
 ### Requirement: Label report
 The report SHALL give, for train and validation rows, the share of label 1 by split, source and live decision, the
-invalid count, the share of pairs whose two verdicts name different winners as the position-bias figure (all of them label 1), and the
-judge's agreement with the reviewer. It MUST name the judge, both model tags and their digests.
+invalid count, and the judge's agreement with the reviewer. For a pair judge it gives the share of pairs whose two orders
+name different winners as the position-bias figure, and for the rubric judge each model's pass rate per check. It MUST name the judge, both model tags and their digests.
 
 #### Scenario: The report describes the labels
 - **GIVEN** imported labels
@@ -304,28 +382,23 @@ judge's agreement with the reviewer. It MUST name the judge, both model tags and
 #### Scenario: A judge that always picks A is reported as fully biased
 - **GIVEN** labels from a fake judge that always answers A
 - **WHEN** the report is written
-- **THEN** the disagreement rate is 100%, and every label is 0
+- **THEN** the disagreement rate is 100%, and every label is 1
 
 ### Requirement: Judge-vs-human agreement
-The import SHALL write a sheet of 50 seeded train or validation rows, never test, with the prompt and both answers in
+Before the full run, `make router-human-sheet` SHALL write a sheet of 50 seeded train or validation rows of the trial, never test, with the prompt and both answers in
 blind order, without the judge's verdict. A row whose answers the reviewer has already seen with their model names, or
 has judged in another sheet, MUST be left out. The report MUST give the agreement with the reviewer's verdicts, or say
 it is pending. No tool may write a verdict or overwrite a sheet that holds one.
 
 #### Scenario: The trial sheet holds no seen or test row
-- **GIVEN** results from two judge prompts over train, validation and test rows
-- **WHEN** the trial sheet is exported
-- **THEN** its 30 rows are train or validation rows, none of them a pair the reviewer has already seen, shown blind and without a verdict
+- **GIVEN** a trial over train, validation and test rows
+- **WHEN** both sheets are written
+- **THEN** the 30 reference rows and the 50 rows for the reviewer are different train or validation rows, shown blind, without a model name or a verdict
 
 #### Scenario: Rows the reviewer has already seen are left out
-- **GIVEN** a list of pairs the reviewer has seen with their model names, and another sheet the reviewer has judged
-- **WHEN** the sheet is written
-- **THEN** it holds none of those rows, and still holds 50
-
-#### Scenario: The sheet holds no test row
-- **GIVEN** imported labels for all three splits
-- **WHEN** the sheet is written
-- **THEN** its 50 rows are all train or validation rows, and it shows neither a verdict nor a model name
+- **GIVEN** a list of pairs the reviewer has seen with their model names
+- **WHEN** both sheets are written
+- **THEN** they hold none of those rows and still hold 30 and 50, and too few remaining rows are an error
 
 #### Scenario: Agreement with the reviewer is reported
 - **GIVEN** a sheet whose 50 verdicts give the judge's label in 40 rows
@@ -339,5 +412,5 @@ it is pending. No tool may write a verdict or overwrite a sheet that holds one.
 
 #### Scenario: A sheet with human verdicts is never overwritten
 - **GIVEN** a sheet holding one human verdict
-- **WHEN** labels are imported again
-- **THEN** the sheet is unchanged
+- **WHEN** it is written again
+- **THEN** it is unchanged

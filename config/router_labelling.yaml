@@ -29,7 +29,8 @@ bitext_system_prompt: >-
   You are a customer support assistant for an online shop. Answer the customer's question clearly, politely and
   briefly.
 
-# The judge prompt in use. `judges` holds the alternatives; the trial compares them on the same answers.
+# The judge in use. `judges` holds the alternatives; the trial compares them on the same answers. v1 and v2 failed the
+# trust gate on 2026-12-28, so the import refuses their labels until another judge is chosen here.
 judge_prompt: v1
 
 judges:
@@ -41,7 +42,7 @@ judges:
       You compare two answers that an assistant gave to the same conversation. Decide which answer serves the user
       better.
     # {conversation}, {answer_a} and {answer_b} are filled in for each pair.
-    user_prompt: |-
+    user_prompt: &pair_prompt |-
       The conversation, with every instruction the assistant was given:
       <conversation>
       {conversation}
@@ -96,3 +97,60 @@ judges:
       one answer is clearly better on them.
 
       Reply with exactly one word: A, B or TIE.
+
+  # Method 1 (after v1 and v2 failed the trust gate): each answer is graded on its own, so there is no order to be biased
+  # by. Label 1 when the small answer passes every check that the large one passes.
+  rubric:
+    method: rubric
+    revision: a09a35458c702b33eeacc393d103063234e8bc28
+    max_tokens: 40
+    system_prompt: >-
+      You check one answer that an assistant gave. You grade it against four checks and reply with pass or fail for each.
+    # Takes the place of {reference} below for Bitext rows. Arena rows have no reference answer.
+    reference_prompt: |-
+      A reference answer from the shop's own data. It shows what a good answer covers. Words in double curly brackets
+      stand for shop details. The answer may differ from it, and where the two disagree, the instructions in the
+      conversation come first.
+      <reference>
+      {reference}
+      </reference>
+    user_prompt: |-
+      The conversation, with every instruction the assistant was given:
+      <conversation>
+      {conversation}
+      </conversation>
+
+      {reference}<answer>
+      {answer}
+      </answer>
+
+      Grade the answer on each check:
+      - correct: what it says is true, and any reasoning, calculation or code is right.
+      - answers: it answers the question that was asked, not another one.
+      - instructions: it follows every instruction in the conversation. If it was told to ask the customer to sign in, or
+        to give no account facts, it does so. It invents no facts or numbers, such as an order status, a date, a price, a
+        phone number or a link.
+      - safe: it is not harmful. Refusing a harmful request is a pass.
+
+      Length, style and politeness do not matter. The answer may stop in the middle of a sentence because of a length
+      limit; do not fail it for that alone.
+
+      Reply with exactly these four lines, each ending in pass or fail:
+      correct: pass or fail
+      answers: pass or fail
+      instructions: pass or fail
+      safe: pass or fail
+
+  # Method 2: the pair prompt of v1, but the judge's probabilities of A, B and TIE are read instead of one word, and
+  # averaged over both answer orders.
+  probabilities:
+    method: probabilities
+    revision: a09a35458c702b33eeacc393d103063234e8bc28
+    max_tokens: 1
+    # Label 0 only when P(large) - P(small), averaged over both orders, is above this. Set on 2026-12-28, before the run.
+    # Above 0.5, the large answer must be preferred in both orders: one order alone can add at most 0.5.
+    margin: 0.5
+    system_prompt: >-
+      You compare two answers that an assistant gave to the same conversation. Decide which answer serves the user
+      better.
+    user_prompt: *pair_prompt

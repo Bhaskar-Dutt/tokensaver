@@ -1,14 +1,16 @@
-"""Compare two judge prompts on the same answers, with the reviewer as the standard (add-router-labels, task 2.8).
+"""Compare the judges on the same 120 trial answers and put them through the trust gate (add-router-labels).
 
-    export  uv run python scripts/compare_judge_prompts.py export
-    score   uv run python scripts/compare_judge_prompts.py score
+    export       uv run python scripts/compare_judge_prompts.py export        # 30 blind pairs for the reference
+    human-sheet  uv run python scripts/compare_judge_prompts.py human-sheet   # 50 other blind pairs for the reviewer
+    score        uv run python scripts/compare_judge_prompts.py score
 
-`export` writes a blind sheet of 30 train or validation pairs for the reviewer. `score` puts each prompt through the
-trust gate (`tokensaver.router.gate`), names the usable prompt that agrees most with the reviewer, and records the result
-in evals/reports/router_judge_gate.json, which the import reads. It exits with 1 if no prompt is usable. Rows whose answers the reviewer has already seen with their model names are left
-out. The import later keeps these 30 rows out of the label report's own sheet.
+The 30 reference verdicts were made by Claude, so agreement with them is always called "agreement with a Claude
+reference". `score` picks the usable judge that agrees most with them. Then it checks that judge, and no other, against the
+reviewer's own 50 verdicts. It records the counts in evals/reports/router_judge_gate.json, which the import reads, and
+exits with 1 when no judge is usable or the winner fails with the reviewer.
 
-Test rows are dropped before any verdict is read: no figure here is computed over them.
+Pairs that the reviewer has seen with their model names are in neither sheet, and no pair is in both. Test rows are dropped
+before any reply is read: no figure here is computed over them.
 """
 
 import argparse
@@ -21,24 +23,25 @@ from typing import Any
 import pyarrow.parquet as pq
 
 from tokensaver.router.gate import (
+    HUMAN_ROWS,
     SHEET_ROWS,
     TRIAL_ROWS,
+    HumanResult,
+    choose,
+    count_agreed,
     describe,
+    describe_human,
     prompt_result,
     write_record,
 )
+from tokensaver.router.judging import read_judgement, same_grades, verdict_winner
 from tokensaver.router.labels import (
     RESULTS_METADATA,
     LabelError,
     a_is_small,
-    blind_rows,
-    has_verdict,
-    label_of,
     read_sheet,
     same_text,
-    sheet_row,
-    verdict_winner,
-    write_rows,
+    write_sheet,
 )
 from tokensaver.router.pool import read_settings
 from tokensaver.router.settings import DEFAULT_CONFIG, load_config
@@ -46,11 +49,14 @@ from tokensaver.router.settings import DEFAULT_CONFIG, load_config
 TRIAL_DIR = Path("data/raw/router/trial")
 POOL = Path("data/processed/router_pool.parquet")
 SHEET = Path("evals/datasets/router_judge_trial.csv")
+HUMAN_SHEET = Path("evals/datasets/router_human_labels.csv")
 GATE = Path("evals/reports/router_judge_gate.json")
 
 
-def judged(pool_path: Path, results_path: Path) -> list[dict[str, Any]]:
-    """The train and validation rows of one results file, with both winners and the label."""
+def judged(
+    pool_path: Path, results_path: Path, judge: Mapping[str, Any]
+) -> list[dict[str, Any]]:
+    """The train and validation rows of one results file, with the label and what the gate counts."""
     pool = pq.read_table(pool_path).to_pylist()[:TRIAL_ROWS]
     results = pq.read_table(results_path).to_pylist()
     if [r["query_id"] for r in results] != [r["query_id"] for r in pool]:
@@ -61,10 +67,14 @@ def judged(pool_path: Path, results_path: Path) -> list[dict[str, Any]]:
     for row, result in zip(pool, results, strict=True):
         if row["split"] == "test":
             continue  # sealed: not even counted
-        first = verdict_winner(result["verdict_1"], result["small_first"])
-        second = verdict_winner(result["verdict_2"], not result["small_first"])
-        winners = {"w1": first, "w2": second, "label": label_of(first, second)}
-        rows.append({**row, **result, **winners})
+        replies = result["verdict_1"], result["verdict_2"]
+        read = read_judgement(judge, *replies, result["small_first"])
+        again = result.get("repeat_1"), result.get("repeat_2")
+        identical = None
+        if None not in again:
+            identical = all(map(same_grades, replies, again))
+        found = {"w1": read.first, "w2": read.second, "label": read.label}
+        rows.append({**row, **result, **found, "identical": identical})
     return rows
 
 
@@ -103,7 +113,7 @@ def results_of(pool: Path, trial: Path, versions: Sequence[str]) -> Trial:
         if not path.exists():
             raise LabelError(f"no results for judge prompt {version} at {path}")
         judge = read_judge(path, version, wanted)
-        rows = judged(pool, path)
+        rows = judged(pool, path, judge)
         these = [(r["small_answer"], r["large_answer"]) for r in rows]
         if answers is not None and these != answers:
             raise LabelError(f"{path}: the prompts judged different answers")
@@ -112,20 +122,23 @@ def results_of(pool: Path, trial: Path, versions: Sequence[str]) -> Trial:
     return out
 
 
-def stats(rows: Sequence[Mapping[str, Any]]) -> dict[str, float]:
+def print_shares(method: str, rows: Sequence[Mapping[str, Any]]) -> None:
     n = len(rows)
-    verdicts = [w for r in rows for w in (r["w1"], r["w2"])]
-    return {
-        "ties": sum(w == "tie" for w in verdicts) / (2 * n),
-        "invalid": sum(w is None for w in verdicts) / (2 * n),
-        "label_1": sum(r["label"] == 1 for r in rows) / n,
-    }
+    invalid = sum(r["label"] is None for r in rows) / n
+    label_1 = sum(r["label"] == 1 for r in rows) / n
+    print(f"  invalid rows {invalid:.1%}, label 1 {label_1:.1%}", end="")
+    if method != "rubric":
+        ties = sum(w == "tie" for r in rows for w in (r["w1"], r["w2"])) / (2 * n)
+        print(f", ties {ties:.1%}", end="")
+    print()
 
 
-def human_verdicts(
+def sheet_verdicts(
     sheet: Path, seed: int, rows: Sequence[Mapping[str, Any]]
 ) -> dict[str, int]:
-    """Each judged row's "the small answer is as good", from the reviewer's A, B or TIE."""
+    """Each judged row's "the small answer is as good", from the sheet's A, B or TIE."""
+    if not sheet.exists():
+        return {}
     by_id = {r["query_id"]: r for r in rows}
     out = {}
     for row in read_sheet(sheet):
@@ -150,65 +163,103 @@ def human_verdicts(
     return out
 
 
-def score(trial: Trial, sheet: Path, seed: int, gate: Path) -> int:
+def score(
+    trial: Trial, sheet: Path, seed: int, human_sheet: Path, human_seed: int, gate: Path
+) -> int:
     _, any_rows = next(iter(trial.values()))
-    human = human_verdicts(sheet, seed, any_rows)
-    print(f"{len(human)} of {SHEET_ROWS} rows judged by the reviewer")
-    if len(human) != SHEET_ROWS:
-        raise LabelError("the trust gate needs every row judged; nothing was recorded")
-    print(f"The reviewer called the small answer as good in {sum(human.values())}.\n")
-
-    record = write_record(
-        [prompt_result(judge, rows, human) for judge, rows in trial.values()], gate
+    reference = sheet_verdicts(sheet, seed, any_rows)
+    if len(reference) != SHEET_ROWS:
+        raise LabelError(
+            f"the trust gate needs all {SHEET_ROWS} reference verdicts, not {len(reference)}; nothing was recorded"
+        )
+    print(
+        f"The Claude reference called the small answer as good in {sum(reference.values())} of {SHEET_ROWS}.\n"
     )
-    for result in record.prompts:
-        s = stats(trial[result.version][1])
+    results = []
+    for judge, rows in trial.values():
+        twice = {r["query_id"] for r in rows if r["identical"] is not None}
+        if judge.get("method") == "rubric" and twice != set(reference):
+            raise LabelError(
+                f"{judge['version']} did not grade the sheet's {SHEET_ROWS} rows twice; nothing was recorded"
+            )
+        result = prompt_result(judge, rows, reference)
+        results.append(result)
         print(f"{result.version}: {'usable' if result.usable else 'NOT usable'}")
         print(f"  {describe(result)}")
-        print(
-            f"  ties {s['ties']:.1%}, invalid {s['invalid']:.1%}, label 1 {s['label_1']:.1%}"
-        )
+        print_shares(result.method, rows)
+
+    # Only the winner meets the reviewer's verdicts: trying every judge on them would make them a second trial.
+    chosen = choose(results)
+    human, done = None, 0
+    if chosen is not None:
+        rows = trial[chosen][1]
+        verdicts = sheet_verdicts(human_sheet, human_seed, rows)
+        done = len(verdicts)
+        if done == HUMAN_ROWS:
+            human = HumanResult(judged=done, agreed=count_agreed(rows, verdicts))
+    write_record(results, gate, human)
     print(f"\nrecorded in {gate}")
-    if record.chosen is None:
+    if chosen is None:
+        print("No judge passed the trust gate. Stop here: do not start the full run.")
+        return 1
+    print(f"Winner of the trial: {chosen}.")
+    if human is None:
         print(
-            "No judge prompt passed the trust gate. Stop here: do not start the full run."
+            f"Pending: {done} of {HUMAN_ROWS} pairs judged by the reviewer. Do not start the full run yet."
+        )
+        return 0
+    print(f"  {describe_human(human)}")
+    if not human.passed:
+        print(
+            f"{chosen} failed with the reviewer. Stop here: do not start the full run."
         )
         return 1
     print(
-        f"Chosen: {record.chosen}. Set `judge_prompt` to it in config/router_labelling.yaml, then run `make router-pool`."
+        f"{chosen} passed both stages. Set `judge_prompt` to it in config/router_labelling.yaml, then run `make router-pool`."
     )
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("action", choices=("export", "score"))
+    parser.add_argument("action", choices=("export", "human-sheet", "score"))
     parser.add_argument("--trial", type=Path, default=TRIAL_DIR)
     parser.add_argument("--pool", type=Path, default=POOL)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--sheet", type=Path, default=SHEET)
+    parser.add_argument("--human-sheet", type=Path, default=HUMAN_SHEET)
     parser.add_argument("--gate", type=Path, default=GATE)
-    parser.add_argument("--versions", nargs="+", default=("v1", "v2"))
+    parser.add_argument("--versions", nargs="+", help="default: every judge in config")
     args = parser.parse_args(argv)
 
     try:
         config = load_config(args.config)
         seed = config.trial_sheet_seed
-        trial = results_of(args.pool, args.trial, args.versions)
-        if args.action == "export":
-            if has_verdict(args.sheet):
-                print(f"kept {args.sheet}: it already holds a verdict")
-                return 0
-            _, first = trial[args.versions[0]]
-            rows = blind_rows(first, seed, SHEET_ROWS, config.shown_pairs)
-            write_rows([sheet_row(r, seed) for r in rows], args.sheet)
-            print(f"wrote {len(rows)} blind pairs to {args.sheet}")
-            print(
-                "Fill in `your_verdict` with A, B or TIE for every row, then run `score`."
+        versions = args.versions or list(config.judges)
+        if args.action == "score":
+            trial = results_of(args.pool, args.trial, versions)
+            return score(
+                trial,
+                args.sheet,
+                seed,
+                args.human_sheet,
+                config.sheet_seed,
+                args.gate,
             )
-            return 0
-
-        return score(trial, args.sheet, seed, args.gate)
+        # The sheets show answers only, and every judge saw the same ones.
+        _, rows = results_of(args.pool, args.trial, versions[:1])[versions[0]]
+        if args.action == "export":
+            out, count, seen = args.sheet, SHEET_ROWS, set(config.shown_pairs)
+        else:
+            out, count, seed = args.human_sheet, HUMAN_ROWS, config.sheet_seed
+            reference = {r["query_id"] for r in read_sheet(args.sheet)}
+            seen = set(config.shown_pairs) | reference
+        if write_sheet(rows, seed, out, count, seen):
+            print(f"wrote {count} blind pairs to {out}")
+            print("Fill in `your_verdict` with A, B or TIE for every row.")
+        else:
+            print(f"kept {out}: it already holds a verdict")
+        return 0
     except (ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

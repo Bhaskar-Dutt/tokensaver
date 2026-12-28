@@ -1,4 +1,4 @@
-.PHONY: up up-obs down run db-migrate test test-ollama lint okf-validate data-bitext data data-live-vocabulary data-live-synthetic train-live-data eval-live-data bench-prompt-cache router-pool router-judge-trial-export router-judge-trial-score router-import router-label-report eval-fast eval-live-account-test eval-nightly eval-import final-eval
+.PHONY: up up-obs down run db-migrate test test-ollama lint okf-validate data-bitext data data-live-vocabulary data-live-synthetic train-live-data eval-live-data bench-prompt-cache router-pool router-judge-trial-export router-human-sheet router-judge-trial-score router-import router-label-report eval-fast eval-live-account-test eval-nightly eval-import final-eval
 
 up:
 	docker compose up -d
@@ -64,6 +64,9 @@ router-pool:
 
 router-judge-trial-export:
 	uv run python scripts/compare_judge_prompts.py export
+
+router-human-sheet:
+	uv run python scripts/compare_judge_prompts.py human-sheet
 
 router-judge-trial-score:
 	uv run python scripts/compare_judge_prompts.py score

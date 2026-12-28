@@ -43,7 +43,7 @@ QUOTAS: dict[str, dict[str, int]] = {
     "validation": {"bitext": 200, "arena": 100},
     "test": {"bitext": 200, "arena": 100},
 }
-COLUMNS = ["query_id", "text", "intent", "source", "cluster_id"]
+COLUMNS = ["query_id", "text", "intent", "source", "cluster_id", "response"]
 METADATA_KEY = b"router_labelling"
 POOL_SCHEMA = pa.schema(
     [
@@ -55,6 +55,8 @@ POOL_SCHEMA = pa.schema(
         pa.field("live", pa.bool_(), nullable=False),
         # The chat messages as JSON, exactly as the gateway would send them.
         pa.field("messages", pa.string(), nullable=False),
+        # The dataset's own answer, for the rubric judge. Arena rows have none.
+        pa.field("reference", pa.string()),
     ]
 )
 
@@ -85,7 +87,7 @@ def read_ollama(base_url: str, client: httpx.Client | None = None) -> OllamaMode
 
 
 def judge_settings(model: str, version: str, judge: JudgeConfig) -> dict[str, Any]:
-    return {
+    out: dict[str, Any] = {
         "version": version,
         "model": model,
         "revision": judge.revision,
@@ -93,6 +95,14 @@ def judge_settings(model: str, version: str, judge: JudgeConfig) -> dict[str, An
         "user_prompt": judge.user_prompt,
         "params": {"temperature": 0, "max_tokens": judge.max_tokens},
     }
+    if judge.method == "rubric":
+        # The model's own default of 1.05 would make every further "pass" less likely.
+        out["params"]["repetition_penalty"] = 1.0
+        out |= {"method": "rubric", "reference_prompt": judge.reference_prompt}
+    elif judge.method == "probabilities":
+        out["params"]["read"] = ["A", "B", "TIE"]
+        out |= {"method": "probabilities", "margin": judge.margin}
+    return out
 
 
 def labelling_settings(
@@ -100,6 +110,7 @@ def labelling_settings(
     config: LabellingConfig,
     ollama: OllamaModels,
     sources: Mapping[str, str],
+    repeat_rows: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Everything the labelling step needs, for the pool's metadata."""
 
@@ -126,6 +137,8 @@ def labelling_settings(
             for version, judge in config.judges.items()
             if version != config.judge_prompt
         },
+        # Method `rubric` grades these rows twice, to see whether it repeats itself.
+        "repeat_rows": sorted(repeat_rows),
         "pool_seed": config.pool_seed,
         "order_seed": config.order_seed,
         "built_from": dict(sources),
@@ -289,6 +302,10 @@ async def _build(
                         "cluster_id": row["cluster_id"],
                         "live": decision.live,
                         "messages": json.dumps(messages, ensure_ascii=False),
+                        # Only the judge sees it; the models answer `messages`.
+                        "reference": row["response"]
+                        if row["source"] == "bitext"
+                        else None,
                     }
                 )
                 if limit is not None and len(out) == limit:
@@ -361,6 +378,7 @@ def export(
     ollama: OllamaModels,
     out: Path,
     quotas: Mapping[str, Mapping[str, int]] = QUOTAS,
+    repeat_rows: Sequence[str] = (),
 ) -> Pool:
     """Build the pool and write it with its labelling settings."""
     paths = Paths(data_root)
@@ -378,6 +396,7 @@ def export(
             "manifest_sha256": sha256_file(paths.manifest),
             "live_data_model_sha256": sha256_file(settings.live_data_model),
         },
+        repeat_rows,
     )
     threshold = settings.live_data_threshold
     prompts = GatewayPrompts(

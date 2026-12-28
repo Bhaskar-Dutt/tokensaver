@@ -1,11 +1,13 @@
 """Settings for labelling: `LabelSettings` from `.env`, and `LabellingConfig` from `config/router_labelling.yaml`."""
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from tokensaver.router.judging import CHECKS
 
 DEFAULT_CONFIG = Path("config/router_labelling.yaml")
 
@@ -47,6 +49,12 @@ class JudgeConfig(_Strict):
     max_tokens: int = Field(gt=0)
     system_prompt: str
     user_prompt: str
+    # How the replies are read: see `tokensaver.router.judging`.
+    method: Literal["verdict", "rubric", "probabilities"] = "verdict"
+    # `rubric`: put before the answer when the dataset has a reference answer.
+    reference_prompt: str | None = None
+    # `probabilities`: label 0 only when the averaged preference for large is above this.
+    margin: float | None = Field(default=None, ge=0, lt=1)
 
 
 class LabellingConfig(_Strict):
@@ -84,9 +92,32 @@ def load_config(path: Path = DEFAULT_CONFIG) -> LabellingConfig:
             f"{', '.join(sorted(config.judges)) or 'the judges listed'}"
         )
     for version, judge in config.judges.items():
-        for name in ("{conversation}", "{answer_a}", "{answer_b}"):
+        where = f"{path}: judges.{version}"
+        rubric = judge.method == "rubric"
+        names = (
+            ("{conversation}", "{reference}", "{answer}")
+            if rubric
+            else ("{conversation}", "{answer_a}", "{answer_b}")
+        )
+        for name in names:
             if judge.user_prompt.count(name) != 1:
                 raise LabellingConfigError(
-                    f"{path}: judges.{version}.user_prompt must hold {name} exactly once"
+                    f"{where}.user_prompt must hold {name} exactly once"
                 )
+        if rubric != (judge.reference_prompt is not None):
+            raise LabellingConfigError(
+                f"{where}: reference_prompt goes with method rubric, and only with it"
+            )
+        if judge.reference_prompt and judge.reference_prompt.count("{reference}") != 1:
+            raise LabellingConfigError(
+                f"{where}.reference_prompt must hold {{reference}} exactly once"
+            )
+        if rubric and any(f"{c}: " not in judge.user_prompt for c in CHECKS):
+            raise LabellingConfigError(
+                f"{where}.user_prompt must name every check: {', '.join(CHECKS)}"
+            )
+        if (judge.method == "probabilities") != (judge.margin is not None):
+            raise LabellingConfigError(
+                f"{where}: margin goes with method probabilities, and only with it"
+            )
     return config

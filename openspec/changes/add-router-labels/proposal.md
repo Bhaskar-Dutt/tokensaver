@@ -22,15 +22,17 @@ labels yet. This change produces them, for free, and checks them. `add-model-rou
   prompt and parameters. A new run repeats nothing already saved. The import copies them all to `data/llm_cache/`.
 - **Import (Mac).** `scripts/import_labels.py` validates the results, derives the labels and stores them in `data/processed/`, with
   the Ollama digests.
-- **Label rule.** 0 only when both verdicts prefer the large answer, else 1. Two verdicts that differ are a pair the
-  judge cannot separate, which counts as a tie. Applied at import only, so changing it needs no new Colab run.
-- **Trust gate.** A judge prompt may label only if at most 25% of its trial rows are inconsistent and it agrees with at
-  least 70% of the reviewer's 30 verdicts. The better usable prompt is taken; if none passes, the change stops. The import
-  refuses labels from any other prompt.
+- **Two judging methods**, after the one-word pair judge failed the trust gate with both prompts. *Rubric:* each answer
+  is graded alone on four checks, and label 1 means the small answer passes every check that the large one passes.
+  *Probabilities:* the judge's probabilities of A, B and tie are averaged over both orders, and label 0 needs a
+  preference for large above a margin fixed before the run. Labels are derived at import only.
+- **Trust gate.** On a 120-row trial a judge must be stable and agree with at least 70% of 30 reference verdicts made by
+  Claude. The winner must then agree with at least 70% of 50 verdicts by the reviewer, before the full run. If none
+  passes, the change stops. The import refuses labels from any other judge.
 - **Sealed test labels.** They go to a file of their own, and nothing in this change prints or summarises them. The
   router report in `add-model-router` reads them once.
-- **Label report.** `evals/reports/router_labels.md`: label shares, the rate at which the two orders disagree (the
-  position-bias figure), and the judge's agreement with 50 verdicts by the reviewer. Train and validation rows only.
+- **Label report.** `evals/reports/router_labels.md`: label shares, pass rates per check or the effect of the
+  answer order, and the judge's agreement with 50 verdicts by the reviewer. Train and validation rows only.
 
 ## Capabilities
 
@@ -58,7 +60,8 @@ None. The gateway does not change.
 - **New folders:** `data/raw/router/` (results from Colab) and `data/llm_cache/router/`.
 - **New env vars:** none. `SMALL_MODEL` and `JUDGE_MODEL`, already in `.env.example`, are read for the first time.
 - **Dependencies:** none on the Mac. Colab installs Ollama and `bitsandbytes` for the session.
-- **Make targets:** `router-pool`, `router-import`, `router-label-report`.
+- **Make targets:** `router-pool`, `router-judge-trial-export`, `router-human-sheet`, `router-judge-trial-score`,
+  `router-import`, `router-label-report`.
 - **Project rule changed:** `CLAUDE.md` and `openspec/config.yaml` say only `make final-eval` reads test splits. This
   adds a second, narrow exception: this change may export and label 300 `queries_test` rows, but evaluates nothing on
   them. Only the router report of `add-model-router` reads their labels, once. The replay set stays untouched.

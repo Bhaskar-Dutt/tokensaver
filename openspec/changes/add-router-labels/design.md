@@ -81,12 +81,17 @@ See proposal.md for the motivation. What shapes the approach:
   agreement with the reviewer's 30 verdicts. Both limits were fixed before the 120-row trial. They are constants in
   `src/tokensaver/router/gate.py`, not settings. The usable prompt with the higher agreement labels the pool. If neither
   passes, the change stops, and scoring each answer on its own instead of in pairs is considered.
+- **Both prompts failed (2026-12-28).** `v1`: 42.2% inconsistent, 60.0% agreement. `v2`: 49.0% and 46.7%. A judge that
+  always said "as good" would have had 66.7%. One word per pair from this 4-bit 7B model follows the position too often,
+  so two other methods are tried on the same answers. See decision 9.
 - **The import checks the gate again.** `make router-judge-trial-score` writes the counts to
   `evals/reports/router_judge_gate.json` with a hash of the judge's model, commit, texts and parameters. The import
   applies the limits to those counts itself, so an edited prompt has not passed.
-- **Limits of the gate.** With 30 verdicts, one verdict is 3.3 points, and the 95% interval at 70% is roughly 52% to 83%.
+- **Limits of the gate.** The 30 reference verdicts were made by Claude, not by a person. With 30 verdicts, one verdict is 3.3 points, and the 95% interval at 70% is roughly 52% to 83%.
   If the reviewer finds the small answer as good in most rows, a judge that nearly always says so also passes 70%, so
   the score prints both shares next to the agreement.
+- **Hence the second stage.** The winner alone must also reach 70% on 50 verdicts by the reviewer, on other rows of the
+  trial, before the full run. If it fails, the runner-up is not tried: that would turn the 50 into a second trial.
 - **Labels are derived at import only.** The notebook saves both raw verdicts and the order, so the rule can change without
   a new Colab run. Pairs whose two verdicts name different winners are the position-bias figure, whatever their label.
 - *Alternative:* one random order per pair. Rejected in review: position bias would stay in the labels as noise.
@@ -108,6 +113,27 @@ See proposal.md for the motivation. What shapes the approach:
 - **Mac:** the pool export reads cached vectors and three Parquet files, well under the 2 GB limit, and loads no model.
   Neither Ollama model runs on the Mac in this change.
 - **Colab:** one model on the GPU at a time. The time per stage is unknown until the 40-row trial (task 2.4).
+
+### 9. Two methods after the one-word judge failed
+- **Rubric.** Each answer is graded on its own: correct, answers the question, follows the instructions, safe. No pair, so
+  no order to be biased by. Label 1 when the small answer passes every check that the large one passes.
+  - Bitext rows show the dataset's answer as a reference. 619 of the 1,333 hold placeholders such as `{{Order Number}}`,
+    and some skip the sign-in rule, so the prompt explains the placeholders and puts the instructions first.
+  - The judge's default repetition penalty (1.05) is turned off here. It would make each further "pass" less likely.
+  - The 30 reference rows are graded twice, and 90% must be identical. Grading is greedy, so only batching can make a
+    difference; the second pass runs backwards to change the batches. It is a sanity check only: failing it
+    means something is broken, and passing it says nothing about the grades being right.
+  - Two answers with one failure each on the same check count as equally good, however bad they are.
+- **Probabilities.** The pair prompt of `v1`, the better of the two, but the first token's probabilities of A, B and tie
+  are read and averaged over both orders. An order bias then cancels instead of deciding.
+  - **Margin 0.5, set before the run.** One order can add at most 0.5 to the average, so label 0 still needs a preference
+    for large in both orders, and a clear one. It is part of the judge's fingerprint, so it cannot be tuned afterwards
+    without failing the gate.
+- **What stays.** The limits do not change. The 25% inconsistency limit was made for a label that hangs on two single
+  words. The rubric has no orders and gets the repeat check instead. For averaged probabilities the order effect is
+  reported but sets no limit.
+- **Memory.** Peaks of 9 to 12.5 GB were seen with one judge loaded, so batches of 8 long prompts, not a second judge, are
+  the likely cause (not measured). A batch that does not fit is split in half and tried again.
 
 ## Risks / Trade-offs
 

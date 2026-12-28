@@ -73,6 +73,7 @@ def query(
         "intent": intent,
         "source": source,
         "cluster_id": cluster,
+        "response": f"reference for {query_id}" if source == "bitext" else None,
     }
 
 
@@ -210,6 +211,17 @@ SMALL_QUOTAS = {s: {"bitext": 2, "arena": 1} for s in ("train", "validation", "t
 
 def small_splits() -> dict[str, list[dict[str, Any]]]:
     return {s: make_rows(s, {"review": 2}, 2) for s in SMALL_QUOTAS}
+
+
+def test_bitext_rows_carry_the_dataset_s_reference_answer(
+    full_pool: pd.DataFrame,
+) -> None:
+    for row in full_pool.to_dict("records"):
+        if row["source"] == "bitext":
+            assert row["reference"] == f"reference for {row['query_id']}"
+            assert row["reference"] not in row["messages"]
+        else:
+            assert pd.isna(row["reference"])
 
 
 def test_the_pool_never_holds_a_replay_query(tmp_path: Path) -> None:
