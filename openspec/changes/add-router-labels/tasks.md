@@ -79,11 +79,11 @@
   - `test_a_rubric_judge_must_repeat_its_grades`
   - `test_averaged_orders_have_no_inconsistency_limit`
   - `test_the_trial_winner_must_also_agree_with_the_reviewer`
-- [ ] 2.10 **Reviewer, in Colab:** run both methods on the 120 trial answers. Check that no answer is generated again.
+- [x] 2.10 **Reviewer, in Colab:** run both methods on the 120 trial answers. Check that no answer is generated again.
   Copy `trial/results_rubric.parquet` and `trial/results_probabilities.parquet` to `data/raw/router/trial/`.
 - [ ] 2.11 **Reviewer only:** fill in the 50 verdicts of `evals/datasets/router_human_labels.csv`. Check: none is empty.
-- [ ] 2.12 Run `make router-judge-trial-score` and report every figure. If no judge passes both stages, stop. Otherwise set
-  `judge_prompt` in `config/router_labelling.yaml` to the winner and export the pool again.
+- [x] 2.12 Run `make router-judge-trial-score` and report every figure, with the best constant answer next to them. Result:
+  no judge passed. `rubric` 60.0%, `probabilities` 53.3%; always "small is as good" 66.7% (design decision 10).
 - [ ] 2.13 **Reviewer, in Colab:** run all 2,000 rows with the winner, disconnecting once to check that it continues from
   the last part file. Copy the results and part files to `data/raw/router/`.
 

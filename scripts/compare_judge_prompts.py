@@ -26,10 +26,12 @@ from tokensaver.router.gate import (
     HUMAN_ROWS,
     SHEET_ROWS,
     TRIAL_ROWS,
+    Baseline,
     HumanResult,
     choose,
     count_agreed,
     describe,
+    describe_baseline,
     describe_human,
     prompt_result,
     write_record,
@@ -172,9 +174,8 @@ def score(
         raise LabelError(
             f"the trust gate needs all {SHEET_ROWS} reference verdicts, not {len(reference)}; nothing was recorded"
         )
-    print(
-        f"The Claude reference called the small answer as good in {sum(reference.values())} of {SHEET_ROWS}.\n"
-    )
+    baseline = Baseline(judged=SHEET_ROWS, small_as_good=sum(reference.values()))
+    print(f"Best constant answer on the reference, {describe_baseline(baseline)}.\n")
     results = []
     for judge, rows in trial.values():
         twice = {r["query_id"] for r in rows if r["identical"] is not None}
@@ -186,6 +187,8 @@ def score(
         results.append(result)
         print(f"{result.version}: {'usable' if result.usable else 'NOT usable'}")
         print(f"  {describe(result)}")
+        if result.agreed < baseline.agreed:
+            print("  below the best constant answer")
         print_shares(result.method, rows)
 
     # Only the winner meets the reviewer's verdicts: trying every judge on them would make them a second trial.
@@ -197,7 +200,7 @@ def score(
         done = len(verdicts)
         if done == HUMAN_ROWS:
             human = HumanResult(judged=done, agreed=count_agreed(rows, verdicts))
-    write_record(results, gate, human)
+    write_record(results, gate, human, baseline)
     print(f"\nrecorded in {gate}")
     if chosen is None:
         print("No judge passed the trust gate. Stop here: do not start the full run.")

@@ -234,7 +234,8 @@ reported and sets no limit.
 
 ### Requirement: The judge prompt is chosen by the gate
 The scoring SHALL record every judge's counts with a fingerprint of its settings, and choose the usable judge with the
-higher agreement; between equals, the one listed first in the config. If none is usable it MUST choose none and exit with an error.
+higher agreement; between equals, the one listed first in the config. Next to the judges it SHALL report and record the
+agreement of the best constant answer with the reference. If none is usable it MUST choose none and exit with an error.
 
 #### Scenario: The usable prompt with higher agreement is chosen
 - **GIVEN** a usable judge with 22 of 30 agreements, and another judge with more
@@ -245,7 +246,7 @@ higher agreement; between equals, the one listed first in the config. If none is
 #### Scenario: No usable prompt stops the change
 - **GIVEN** three judges, one per method, that do not agree with the reference
 - **WHEN** the trial is scored
-- **THEN** every judge's figures are reported, none is chosen, the reviewer's verdicts are not used, and the command exits with an error that says not to start the full run
+- **THEN** every judge's figures and the best constant answer's are reported, none is chosen, the reviewer's verdicts are not used, and the command exits with an error that says not to start the full run
 
 #### Scenario: An unfinished trial sheet passes no prompt
 - **GIVEN** a trial sheet with 29 of 30 verdicts

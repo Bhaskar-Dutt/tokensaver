@@ -135,6 +135,24 @@ See proposal.md for the motivation. What shapes the approach:
 - **Memory.** Peaks of 9 to 12.5 GB were seen with one judge loaded, so batches of 8 long prompts, not a second judge, are
   the likely cause (not measured). A batch that does not fit is split in half and tried again.
 
+### 10. All four 7B judges did worse than a constant answer (2026-12-29)
+Agreement with the 30 Claude-reference verdicts, of which 20 say "small is as good":
+
+| Judge (Qwen2.5-7B-Instruct) | Agreement with a Claude reference | Stability |
+|---|---|---|
+| **always "small is as good"** | **66.7% (20 of 30)** | |
+| `v1` | 60.0% (18 of 30) | 42.2% inconsistent |
+| `rubric` | 60.0% (18 of 30) | 93.3% graded the same twice |
+| `probabilities` | 53.3% (16 of 30) | 39.2% inconsistent |
+| `v2` | 46.7% (14 of 30) | 49.0% inconsistent |
+
+- All four failed the 70% limit, and all four are below an answer that never reads the question. The limit alone hid this:
+  70% is only one verdict above the constant answer. The score now prints and records that baseline.
+- The rubric repeats itself in 28 of 30 rows, so its low agreement is not noise. The model grades steadily, but not as the
+  reference does.
+- With 30 verdicts, 18 and 20 are not reliably different. The finding is that no judge shows skill, not that a constant
+  answer is a good judge: its Cohen's kappa is 0.
+
 ## Risks / Trade-offs
 
 - [Colab gives no GPU, or disconnects] → At most 200 responses are lost, and a later session continues.

@@ -1,4 +1,8 @@
 {
+  "reference_baseline": {
+    "judged": 30,
+    "small_as_good": 20
+  },
   "prompts": [
     {
       "version": "v1",
@@ -21,6 +25,28 @@
       "identical": 0,
       "judged": 30,
       "agreed": 14
+    },
+    {
+      "version": "rubric",
+      "method": "rubric",
+      "judge_sha256": "0dcc6683b9f48c771865932eb13688988c27a7233908adf10740fe957ddd72cc",
+      "rows": 102,
+      "inconsistent": null,
+      "repeated": 30,
+      "identical": 28,
+      "judged": 30,
+      "agreed": 18
+    },
+    {
+      "version": "probabilities",
+      "method": "probabilities",
+      "judge_sha256": "24f2651f8f56c4698163a5e29ba27653afe7531108bcd366bcf8ed37f249d1e1",
+      "rows": 102,
+      "inconsistent": 40,
+      "repeated": 0,
+      "identical": 0,
+      "judged": 30,
+      "agreed": 16
     }
   ],
   "chosen": null,

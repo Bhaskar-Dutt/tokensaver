@@ -557,7 +557,8 @@ large one. These steps make the labels, for free (`add-router-labels`):
 | `rubric` | grades one answer at a time: correct, answers the question, follows the instructions, safe; Bitext rows come with the dataset's answer | 1 if the small answer passes every check the large one passes | at least 90% of 30 rows get the same grades twice (a sanity check only) |
 | `probabilities` | probabilities of A, B and tie, averaged over both orders | 0 only if large is preferred by more than 0.5 | no limit; the order effect is reported |
 
-`v1` and `v2` failed the first stage on 2026-12-28 (60.0% and 46.7% agreement, 42.2% and 49.0% inconsistent).
+All four failed with Qwen2.5-7B-Instruct (2026-12-29), and all did worse than always answering "small is as good", which
+agrees with 66.7% (20 of 30) of the Claude reference: `v1` 60.0%, `rubric` 60.0%, `probabilities` 53.3%, `v2` 46.7%.
 
 Label 1 means that the small answer is as good as the large one. Colab saves
 only the raw verdicts and the import derives the labels, so a changed rule needs no new Colab run. Test labels are sealed in

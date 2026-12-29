@@ -83,7 +83,25 @@ class HumanResult(_Strict):
         return _agrees(self.agreed, self.judged, HUMAN_ROWS)
 
 
+class Baseline(_Strict):
+    """The best judge that gives every pair the same answer. A judge below it knows nothing useful."""
+
+    judged: int = Field(gt=0)
+    small_as_good: int = Field(ge=0)  # verdicts that the small answer is as good
+
+    @property
+    def agreed(self) -> int:
+        return max(self.small_as_good, self.judged - self.small_as_good)
+
+    @property
+    def answer(self) -> str:
+        yes = 2 * self.small_as_good >= self.judged
+        return "small is as good" if yes else "small is not as good"
+
+
 class GateRecord(_Strict):
+    # The constant answer on the 30 reference verdicts. Reported next to every judge; it sets no limit.
+    reference_baseline: Baseline | None = None
     prompts: list[PromptResult]
     chosen: str | None
     human: HumanResult | None = None
@@ -131,9 +149,17 @@ def choose(results: Sequence[PromptResult]) -> str | None:
 
 
 def write_record(
-    results: Sequence[PromptResult], path: Path, human: HumanResult | None = None
+    results: Sequence[PromptResult],
+    path: Path,
+    human: HumanResult | None = None,
+    reference_baseline: Baseline | None = None,
 ) -> GateRecord:
-    record = GateRecord(prompts=list(results), chosen=choose(results), human=human)
+    record = GateRecord(
+        reference_baseline=reference_baseline,
+        prompts=list(results),
+        chosen=choose(results),
+        human=human,
+    )
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.tmp")
     tmp.write_text(record.model_dump_json(indent=2) + "\n", encoding="utf-8")
@@ -190,6 +216,10 @@ def describe(result: PromptResult) -> str:
             f"inconsistent {_share(result.inconsistent or 0, result.rows)}, {limit})"
         )
     return f"{stability}, {agreement}"
+
+
+def describe_baseline(baseline: Baseline) -> str:
+    return f'always "{baseline.answer}": {_share(baseline.agreed, baseline.judged)})'
 
 
 def describe_human(result: HumanResult) -> str:

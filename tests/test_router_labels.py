@@ -526,9 +526,13 @@ def test_no_usable_prompt_stops_the_change(
     assert "inconsistent 100.0% (102 of 102, limit 25%)" in out
     assert "agreement with a Claude reference 0.0% (0 of 30, at least 70%)" in out
     assert "graded the same twice 100.0% (30 of 30, at least 90%)" in out
+    assert 'always "small is as good": 100.0% (30 of 30)' in out
+    assert out.count("below the best constant answer") == 2
     assert "No judge passed the trust gate" in out
     assert "agreement with the reviewer" not in out
     assert (trial.record().chosen, trial.record().human) == (None, None)
+    baseline = trial.record().reference_baseline
+    assert baseline == gate.Baseline(judged=30, small_as_good=30)
 
 
 def test_an_unfinished_trial_sheet_passes_no_prompt(
