@@ -38,6 +38,13 @@ Still to be settled in the proposals: the size of both samples (even 100 rows wi
 second sample comes from without breaking the read-once rule, and what a pass is. If other models help with the verdicts, the figure
 is called model-assisted, as here.
 
+## Compare with random routing
+- **Label shares barely differ between groups** (label 1 for about 58% to 70% on train, by source and live or static). So
+  every router MUST be compared with random routing at the same small-model share.
+- **At a 95% floor, random routing allows only about 13% small** by the judge labels (62.3% label 1), and about 9% by the
+  reviewer's 44% acceptance rate (22 of 50, model-assisted). Large answers count as good, so the share is
+  0.05 / (1 - acceptance rate).
+
 ## Licence
 - The router is trained on labels made from Llama 3.2 outputs. If the trained router is ever distributed, which includes
   committing it to a public repository, the Llama 3.2 Community License asks for a model name that starts with "Llama".

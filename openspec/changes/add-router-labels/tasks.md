@@ -109,8 +109,10 @@
   Result: passed, 35 of 50, constant answer 28 of 50, kappa 0.42 (design decision 14).
 - [x] 2.19 Confirm that the results and the import keep the raw probabilities of both orders. They already did; add
   `test_the_labels_keep_the_raw_probabilities_of_both_orders` and check that it passes.
-- [ ] 2.17 **Reviewer, in Colab:** run all 2,000 rows with the chosen judge, disconnecting once to check that it continues from
-  the last part file. Copy the results and part files to `data/raw/router/`.
+- [x] 2.17 **Reviewer, in Colab:** run all 2,000 rows with the chosen judge, continuing from the 120 trial rows saved in an
+  earlier session. Copy the results and part files to `data/raw/router/`. The run was not disconnected partway through, so
+  resuming after a mid-run disconnect is covered only by `test_an_interrupted_run_loses_at_most_200_rows`.
+  Result: all rows judged in both orders, 2 h 16 min, peak 14,899 MiB.
 
 ## 3. Import (Mac)
 
@@ -132,18 +134,21 @@
   - `test_agreement_with_the_reviewer_is_reported`
   - `test_missing_human_verdicts_are_reported_as_pending`
   - `test_no_output_reveals_a_test_label`
-- [ ] 3.3 Run `make router-import` on the real results. Check that it exits 0 and that both labels files hold the digests
-  from task 1.4.
+- [x] 3.3 Run `make router-import` on the real results. Check that it exits 0 and that both labels files hold the digests
+  from task 1.4. The sealed test file was not opened for this: the import checks the results' digests against the pool's before
+  it writes both files, and `test_valid_results_are_imported` checks both.
 - [x] 3.4 Add to `CLAUDE.md` that no tool writes verdicts in `evals/datasets/router_human_labels.csv`.
-- [ ] 3.5 Run `make router-label-report`. Report the label shares, the judge's own figures and the human agreement. If over
+- [x] 3.5 Run `make router-label-report`. Report the label shares, the judge's own figures and the human agreement. If over
   90% or under 10% of labels are 1, or agreement looks poor, the reviewer decides before `add-model-router`.
+  Result (train and validation): label 1 for 62.3% (1,059 of 1,700), no invalid rows, 35 of 50 agreement with the reviewer
+  (model-assisted).
 
 ## 4. Done
 
-- [ ] 4.1 Tests pass (`make test`).
-- [ ] 4.2 `make lint` passes.
-- [ ] 4.3 The evals for this change pass: `make router-label-report` exits 0 with no figure pending.
-- [ ] 4.4 Docs updated: `README.md` (the labelling steps and results), `CLAUDE.md` (commands), `.env.example` (the comment
+- [x] 4.1 Tests pass (`make test`).
+- [x] 4.2 `make lint` passes.
+- [x] 4.3 The evals for this change pass: `make router-label-report` exits 0 with no figure pending.
+- [x] 4.4 Docs updated: `README.md` (the labelling steps and results), `CLAUDE.md` (commands), `.env.example` (the comment
   on `SMALL_MODEL`, which is now read; `JUDGE_MODEL` is gone).
 
 ## Workflow follow-up

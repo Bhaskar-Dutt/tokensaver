@@ -570,6 +570,10 @@ rules were fixed on 2026-12-29, before any run. `probabilities-14b` was chosen a
 at the limit: 70.0% (35 of 50) agreement with the reviewer (model-assisted), against 56.0% for the best constant answer, with
 a Cohen's kappa of 0.42. It makes the labels; see [Known limitations](#known-limitations) for how far to trust them.
 
+**Result of the full run** (train and validation rows; test labels stay sealed): label 1 for 62.3% (1,059 of 1,700), Bitext
+59.0% and Arena 68.8%, classified live 60.6% and static 64.4%. No row was invalid. The details are in
+`evals/reports/router_labels.md`.
+
 Label 1 means that the small answer is as good as the large one. Colab saves
 only the raw verdicts and the import derives the labels, so a changed rule needs no new Colab run. Test labels are sealed in
 `data/processed/router_labels_test.parquet`: nothing here evaluates on them, and only the router report of
@@ -658,8 +662,9 @@ Every feature is an OpenSpec change in `openspec/changes/`. Each spec scenario h
 - **The errors lean towards the small model:** the judge called the small answer as good in 31 of the 50 rows, the reviewer
   in 22. Of the 15 disagreements, 12 are label 1 where the reviewer preferred the large answer. A router trained on these
   labels may therefore send too much to the small model.
-- **The answer order still matters:** the two orders name different winners in 53.9% of the trial rows (55 of 102). The label
-  averages them.
+- **The answer order still matters:** the two orders name different winners in 49.2% of the train and validation rows (837 of
+  1,700; 53.9% in the trial). Where they name opposite models, the judge picked the second answer 141 times and the first 18
+  times. The label averages both orders.
 
 Judge labels may therefore train and choose a router, but its quality must also be checked on human verdicts for a fresh sample of
 routed answers. Judge and human figures are reported separately.

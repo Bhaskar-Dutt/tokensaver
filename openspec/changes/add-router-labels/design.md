@@ -231,8 +231,9 @@ The labels come from a judge that only just earned them:
 - **The errors lean towards the small model:** the judge called the small answer as good in 31 of the 50 rows, the reviewer
   in 22. Of the 15 disagreements, 12 are label 1 where the reviewer preferred the large answer. A router trained on these
   labels may therefore send too much to the small model.
-- **The answer order still matters:** the two orders name different winners in 53.9% of the trial rows (55 of 102). The label
-  averages them.
+- **The answer order still matters:** the two orders name different winners in 49.2% of the train and validation rows (837 of
+  1,700; 53.9% in the trial). Where they name opposite models, the judge picked the second answer 141 times and the first 18
+  times. The label averages both orders.
 
 Hence the rule for `add-model-router` and the final eval: judge labels may train and choose a router, but a quality claim also
 needs human verdicts on a fresh sample. See `followup-add-model-router.md`.
