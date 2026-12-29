@@ -18,15 +18,24 @@ For the proposal that follows once `add-router-labels` is archived. Not part of 
 ## Quality claims need human verdicts
 The judge passed its gate exactly at the bar, and about 30% of its labels disagree with the reviewer ("Known limitations" in the
 design of `add-router-labels`). Therefore:
-- Judge labels may train the router and choose between routers and thresholds.
-- The 95% quality floor MUST also be checked on human verdicts for a fresh sample of routed answers. Meeting it on judge
-  labels alone is not enough.
+- Judge labels may train the router and choose between routers. They MUST NOT set the routing threshold on their own.
+- **Accepting the small answer is where the judge is weak.** When it accepts, the reviewer agrees only 19 of 31 times (61%,
+  Wilson 95% interval 44% to 76%). When it rejects, 16 of 19 (84%, 62% to 94%).
+- **So two separate human samples are needed**, with no row in both:
+  1. the routing threshold MUST be calibrated on fresh human verdicts from validation rows;
+  2. the 95% quality floor MUST then be checked on another fresh sample of routed answers with human verdicts.
+- Neither may rest on judge labels alone, and the judge's 0.5 margin MUST NOT be changed to make up for it: the margin is
+  part of the judge that passed the gate.
+- **Soft scores are available.** `router_labels.parquet` keeps the raw probabilities of A, B and TIE for both orders as JSON
+  in `verdict_1` and `verdict_2`. `small_first` says whether the small answer was A in the first order; the second is swapped.
+  `read_probabilities` in `src/tokensaver/router/judging.py` turns them into small, large and tie. A router may train on
+  them, but they come from the same judge and carry the same lean.
 - Fresh means rows that nobody has judged yet: not the 30 reference rows, the reviewer's 50 or the `shown_pairs`.
 - Judge and human figures are reported separately, each with its number of rows, and never merged into one number.
 - **The same rule holds for the final eval's quality claim** ("within 5% of a large-model-only baseline").
 
-Still to be settled in the proposals: the sample size (even 100 rows with 95 good ones only show about 89% to 98%), which split the
-sample comes from without breaking the read-once rule, and what a pass is. If other models help with the verdicts, the figure
+Still to be settled in the proposals: the size of both samples (even 100 rows with 95 good ones only show about 89% to 98%), which split the
+second sample comes from without breaking the read-once rule, and what a pass is. If other models help with the verdicts, the figure
 is called model-assisted, as here.
 
 ## Licence
@@ -37,7 +46,7 @@ is called model-assisted, as here.
 ## Proposed, still to be reviewed
 - Fit routers and their hyperparameters on train only. Quality floor: 95% of answers as good as the large model's,
   checked as in "Quality claims need human verdicts". The
-  cheapest router above it wins; within one point of cost, the simpler one.
+  threshold is calibrated on the first human sample. The cheapest router above the floor wins; within one point of cost, the simpler one.
 - Send to large without scoring: more than one user message, tools, non-text content, over 2,000 characters.
 - Log `router_probability` and `router_reason` (migration 0008).
 - Record the read-once test result in a file, and refuse a second run while it exists.

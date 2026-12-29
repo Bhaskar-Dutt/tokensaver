@@ -854,6 +854,28 @@ def test_labels_of_both_new_methods_are_imported_and_reported(tmp_path: Path) ->
         assert text in report
 
 
+def test_the_labels_keep_the_raw_probabilities_of_both_orders(tmp_path: Path) -> None:
+    project = Project(
+        tmp_path,
+        judge=leans("large", first=0.1),
+        settings=settings_of("probabilities"),
+    )
+    assert project.do_import() == 0
+    given = {r["query_id"]: r for r in pq.read_table(project.results).to_pylist()}
+    rows = project.labels()
+    assert {r["small_first"] for r in rows} == {True, False}
+    for row in rows:
+        for name in ("verdict_1", "verdict_2", "small_first"):
+            assert row[name] == given[row["query_id"]][name]
+        orders = [
+            judging.read_probabilities(row["verdict_1"], row["small_first"]),
+            judging.read_probabilities(row["verdict_2"], not row["small_first"]),
+        ]
+        # The two orders are not the same reply: the answer shown first gets a little more.
+        assert row["verdict_1"] != row["verdict_2"]
+        assert all(p is not None and p["large"] > p["small"] for p in orders)
+
+
 def test_a_sheet_with_human_verdicts_is_never_overwritten(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

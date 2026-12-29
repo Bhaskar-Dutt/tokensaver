@@ -145,6 +145,15 @@ checks. A reply in which the three together have a probability below 0.5 is inva
 - **WHEN** the probabilities judge runs
 - **THEN** it judges every pair again and generates no answer
 
+### Requirement: Raw probabilities are kept
+The labels file SHALL keep the judge's raw probabilities of both orders and the answer order, so that a router can use
+them as soft scores.
+
+#### Scenario: The labels keep the raw probabilities of both orders
+- **GIVEN** results of the probabilities judge
+- **WHEN** they are imported
+- **THEN** each labelled row holds the probabilities of A, B and tie of both orders exactly as the judge gave them, and which answer was A first
+
 ### Requirement: Labels are derived at import
 With method `verdict` each verdict names a winner: small, large or tie. The import SHALL derive the label from the two raw verdicts and the
 answer order: 0 only when both verdicts name large, else 1. Two verdicts that differ are a pair the judge cannot

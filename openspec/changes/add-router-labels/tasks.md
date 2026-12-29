@@ -107,6 +107,8 @@
 - [x] 2.16 After the reviewer's confirmation of task 2.11, and not before: run `make router-judge-final-gate REVIEWED=yes`,
   once. If it fails, stop and propose decision 12. If it passes, set `judge_prompt` and export the pool again.
   Result: passed, 35 of 50, constant answer 28 of 50, kappa 0.42 (design decision 14).
+- [x] 2.19 Confirm that the results and the import keep the raw probabilities of both orders. They already did; add
+  `test_the_labels_keep_the_raw_probabilities_of_both_orders` and check that it passes.
 - [ ] 2.17 **Reviewer, in Colab:** run all 2,000 rows with the chosen judge, disconnecting once to check that it continues from
   the last part file. Copy the results and part files to `data/raw/router/`.
 
