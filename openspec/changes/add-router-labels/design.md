@@ -62,6 +62,7 @@ See proposal.md for the motivation. What shapes the approach:
 - *Alternative:* Hugging Face weights in float16. Rejected in review: a different quantisation from the gateway's.
 
 ### 5. The judge
+- *Now `probabilities-14b` (decisions 9, 11 and 14). This decision describes the first judge, a 7B model.*
 - Qwen2.5-7B-Instruct through transformers with bitsandbytes 4-bit, greedy, in float16 (the T4 has no bfloat16), at a
   commit pinned in `config/router_labelling.yaml`. The commit goes into the results.
 - It sees the whole prompt. Without the no-account-facts instruction it would reward an answer that invents an order
@@ -158,11 +159,11 @@ Agreement with the 30 Claude-reference verdicts, of which 20 say "small is as go
 All rules here were fixed on 2026-12-29, before any run.
 - **Model:** `Qwen/Qwen2.5-14B-Instruct-AWQ`, commit `539535859b135b0244c91f3e59816150c8056698`. It is Qwen's own 4-bit
   build, Apache-2.0, and downloads without a login. Its tokenizer files are the same as the 7B model's.
-- **Memory (calculated, not yet measured):** a T4 has 15 GiB. The weights take 9.3 GiB. The longest judge prompt of the
+- **Memory (calculated before the run):** a T4 has 15 GiB. The weights take 9.3 GiB. The longest judge prompt of the
   train and validation rows is about 1,250 tokens, and the cache needs 192 KiB per token, so a batch of 4 adds about 0.9 GiB.
   Batches go from 8 to 4 prompts, because the 7B runs used several GiB more than such a sum says.
 - **Loading:** transformers needs `gptqmodel` for AWQ. 7.10.0 is the last line that accepts Colab's torch 2.14.1, so the
-  notebook pins it. The package set resolves, but it has not run on a T4 yet.
+  notebook pins it. The build then loaded on a free T4 and finished both trials.
   - **First try: a setup failure, with no judgements made (2026-12-29).** The `rubric-14b` trial stopped at import, before
     any judging: `tokenicer` 0.0.31 no longer has the name `Tokenicer`, and only `gptqmodel` was pinned. The attempt is
     therefore not used up. The notebook now also pins `tokenicer`, `defuser`, `device-smi`, `logbar` and `numpy`, and checks
@@ -188,6 +189,8 @@ All rules here were fixed on 2026-12-29, before any run.
   go on, not proof of good labels.
 
 ### 12. If the last attempt fails: no more judges
+*Not needed: the last attempt passed (decision 14).*
+
 The change stops. The next proposal trains the router on the human votes of Arena 55k, as RouteLLM does
 ([arXiv:2406.18665](https://arxiv.org/abs/2406.18665)): the models are sorted into strong and weak tiers, and a vote between
 the tiers says whether the weak one was good enough. Points that the proposal must settle:
@@ -205,13 +208,40 @@ Recorded and committed on 2026-12-29, before any 14B result.
 - **Limit:** the reviewer saw the models' verdicts, so the 50 may lean towards what language models prefer. The judge is a
   language model too, so its agreement may be higher than it would be with a person judging alone.
 
+### 14. Result of the last attempt (2026-12-30)
+| Judge | Agreement with a Claude reference | Stability | Outcome |
+|---|---|---|---|
+| `rubric-14b` | 46.7% (14 of 30) | 83.3% graded the same twice (25 of 30, limit 90%) | not stable, not chosen |
+| `probabilities-14b` | 53.3% (16 of 30) | 53.9% inconsistent (55 of 102, no limit) | chosen |
+
+`probabilities-14b` then passed the final gate: 70.0% (35 of 50) agreement with the reviewer (model-assisted), against 56.0%
+(28 of 50) for the best constant answer, with a Cohen's kappa of 0.42. It labels the pool.
+
+## Known limitations
+
+The labels come from a judge that only just earned them:
+
+- **It passed exactly at the bar:** 35 of 50 agreements with the reviewer (model-assisted), 70.0%, where 35 were needed. The
+  best constant answer reaches 56.0% (28 of 50). Cohen's kappa is 0.42, where 0.4 was needed.
+- **The true agreement is uncertain:** the Wilson 95% interval is 56.2% to 80.9%. Its lower end is about the constant answer's
+  level.
+- **It did badly on the Claude reference:** 16 of 30 (53.3%), below the constant answer "small is as good" (20 of 30, 66.7%).
+  Those verdicts only chose between the two candidates.
+- **The labels are noisy:** about 30% disagree with the reviewer.
+- **The errors lean towards the small model:** the judge called the small answer as good in 31 of the 50 rows, the reviewer
+  in 22. Of the 15 disagreements, 12 are label 1 where the reviewer preferred the large answer. A router trained on these
+  labels may therefore send too much to the small model.
+- **The answer order still matters:** the two orders name different winners in 53.9% of the trial rows (55 of 102). The label
+  averages them.
+
+Hence the rule for `add-model-router` and the final eval: judge labels may train and choose a router, but a quality claim also
+needs human verdicts on a fresh sample. See `followup-add-model-router.md`.
+
 ## Risks / Trade-offs
 
-- [The 14B judge does not load or fit on a T4] → The first trial cell shows it before any judgement. See the fallback in
-  decision 11.
 - [Colab gives no GPU, or disconnects] → At most 200 responses are lost, and a later session continues.
 - [Ollama changes what a tag points to] → The digest check stops the run. The fix is a new pull on the Mac and a new pool.
-- [A 7B judge with no shop facts rewards plausible answers] → The disagreement rate and agreement with the reviewer (model-assisted) are reported before
+- [A judge with no shop facts rewards plausible answers] → The disagreement rate and agreement with the reviewer (model-assisted) are reported before
   any router is trained.
 - [300 validation and 300 test rows are few] → One row is a third of a point. `add-model-router` must report ranges.
 - [A few intents are thin] → The report and the export print the counts per intent.

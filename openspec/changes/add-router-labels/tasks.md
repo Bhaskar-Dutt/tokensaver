@@ -48,7 +48,7 @@
   - `test_a_trial_sees_the_pool_s_own_mix`
   - `test_another_judge_prompt_reuses_the_saved_answers`
   - `test_an_unknown_judge_prompt_stops_the_run`
-  - `test_the_full_run_waits_for_a_chosen_prompt`
+  - `test_the_full_run_uses_the_judge_that_passed_the_gate`
 - [x] 2.6 Add the trust gate, before the 120-row trial: `src/tokensaver/router/gate.py`, its use in
   `scripts/compare_judge_prompts.py` and the check in the import. Add these tests and check that they pass:
   - `test_an_invalid_verdict_counts_against_the_prompt`
@@ -99,12 +99,14 @@
 - [x] 2.18 Fix the setup failure of the first 14B trial (no judgements made): pin the helper packages in the notebook's
   install cell and check the imports there. Add `test_the_judge_packages_are_checked_before_any_download` and check that
   it passes.
-- [ ] 2.14 **Reviewer, in Colab:** run both 14B judges on the 120 trial answers. Check that no answer is generated again, and
+- [x] 2.14 **Reviewer, in Colab:** run both 14B judges on the 120 trial answers. Check that no answer is generated again, and
   note the peak memory. Copy `trial/results_rubric-14b.parquet` and `trial/results_probabilities-14b.parquet` to
   `data/raw/router/trial/`.
-- [ ] 2.15 Run `make router-judge-trial-score` and report which judge is chosen, with every figure.
-- [ ] 2.16 After the reviewer's confirmation of task 2.11, and not before: run `make router-judge-final-gate REVIEWED=yes`,
+- [x] 2.15 Run `make router-judge-trial-score` and report which judge is chosen, with every figure. Result:
+  `probabilities-14b` (16 of 30); `rubric-14b` was not stable (25 of 30 graded the same twice).
+- [x] 2.16 After the reviewer's confirmation of task 2.11, and not before: run `make router-judge-final-gate REVIEWED=yes`,
   once. If it fails, stop and propose decision 12. If it passes, set `judge_prompt` and export the pool again.
+  Result: passed, 35 of 50, constant answer 28 of 50, kappa 0.42 (design decision 14).
 - [ ] 2.17 **Reviewer, in Colab:** run all 2,000 rows with the chosen judge, disconnecting once to check that it continues from
   the last part file. Copy the results and part files to `data/raw/router/`.
 

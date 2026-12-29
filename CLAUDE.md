@@ -104,7 +104,8 @@ guardrails, reliability, evals, observability.
   `evals/datasets/router_judge_trial.csv`. Label 1: the small answer is as good; each judging method's rule is in
   `src/tokensaver/router/judging.py`. Derived at import only. A pair the reviewer has already seen
   with its model names is listed in `shown_pairs` and kept out of both sheets.
-- Judge trust gate: all four 7B judges failed. One last attempt is allowed: the `candidates` in
+- Judge trust gate: all four 7B judges failed. `probabilities-14b` passed the final gate on 2026-12-30, exactly at the bar,
+  and is the only judge that may label. Its rules, for the record: one last attempt, the `candidates` in
   `config/router_labelling.yaml`, on the 120 trial answers. The 30 verdicts by Claude ("agreement with a Claude reference")
   only choose between the candidates; a `rubric` judge must repeat >= 90% of its grades to be chosen. The gate is the
   reviewer's 50 verdicts, for the chosen judge only: >= 70% agreement AND more than the best constant answer AND Cohen's

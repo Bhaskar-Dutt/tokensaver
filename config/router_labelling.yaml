@@ -29,9 +29,9 @@ bitext_system_prompt: >-
   You are a customer support assistant for an online shop. Answer the customer's question clearly, politely and
   briefly.
 
-# The judge in use. `judges` holds the alternatives; the trial compares them on the same answers. All four 7B judges failed
-# the trust gate (2026-12-29), so the import refuses labels until a judge that has passed is named here.
-judge_prompt: v1
+# The judge in use. `judges` holds the alternatives; the trial compared them on the same answers. All four 7B judges failed
+# the trust gate (2026-12-29). This one passed it, exactly at the limit (2026-12-30); the import refuses any other.
+judge_prompt: probabilities-14b
 
 # The last attempt, fixed on 2026-12-29 before any run: only these can still be chosen. The 30 Claude-reference verdicts
 # choose between them (a tie goes to the first), then the reviewer's 50 verdicts decide, once. If that fails, there are no

@@ -20,6 +20,9 @@ from tests.router_fakes import (
     pool_rows,
     prefer,
 )
+from tokensaver.router.gate import check_gate
+from tokensaver.router.pool import judge_settings
+from tokensaver.router.settings import load_config
 
 
 def results(path: Path) -> list[dict[str, Any]]:
@@ -357,12 +360,23 @@ def test_an_unknown_judge_prompt_stops_the_run(tmp_path: Path) -> None:
     assert backend.started == []
 
 
-def test_the_full_run_waits_for_a_chosen_prompt() -> None:
+def test_the_full_run_uses_the_judge_that_passed_the_gate() -> None:
+    config = load_config(Path("config/router_labelling.yaml"))
+    judge = judge_settings(config.judge_prompt, config.judge)
+    check_gate(judge, Path("evals/reports/router_judge_gate.json"))
     text = Path("notebooks/judge_and_label.ipynb").read_text(encoding="utf-8")
     cells = ["".join(c["source"]) for c in json.loads(text)["cells"]]
-    [full] = [c for c in cells if '/labels")' in c]
-    assert full.startswith('CHOSEN_PROMPT = ""')
-    assert full.index("assert CHOSEN_PROMPT,") < full.index("watched(")
+    [at] = [i for i, c in enumerate(cells) if '/labels")' in c]
+    full = cells[at]
+    assert full.startswith(f'CHOSEN_PROMPT = "{config.judge_prompt}"')
+    # An older pool, made with another judge, stops the cell. No other judge is asked for.
+    assert full.index('== settings["judge"]["version"]') < full.index("watched(")
+    assert "--judge-prompt" not in full and "--limit" not in full
+    # It must run without the trial cells.
+    [helper] = [i for i, c in enumerate(cells) if "def watched(" in c]
+    [install] = [i for i, c in enumerate(cells) if "!pip install" in c]
+    assert install < helper < at
+    assert "judge_and_label.py" not in cells[helper]
 
 
 def test_the_judge_is_loaded_once_for_both_passes(tmp_path: Path) -> None:

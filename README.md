@@ -566,7 +566,9 @@ agrees with 66.7% (20 of 30) of the Claude reference: `v1` 60.0%, `rubric` 60.0%
 
 The last attempt, `rubric-14b` and `probabilities-14b`, uses the same prompts and margin with
 [Qwen2.5-14B-Instruct-AWQ](https://huggingface.co/Qwen/Qwen2.5-14B-Instruct-AWQ), Qwen's own 4-bit build (Apache-2.0). Its
-rules were fixed on 2026-12-29, before any run.
+rules were fixed on 2026-12-29, before any run. `probabilities-14b` was chosen and passed the final gate on 2026-12-30, exactly
+at the limit: 70.0% (35 of 50) agreement with the reviewer (model-assisted), against 56.0% for the best constant answer, with
+a Cohen's kappa of 0.42. It makes the labels; see [Known limitations](#known-limitations) for how far to trust them.
 
 Label 1 means that the small answer is as good as the large one. Colab saves
 only the raw verdicts and the import derives the labels, so a changed rule needs no new Colab run. Test labels are sealed in
@@ -642,6 +644,25 @@ the M2, a cold 3B model took 6.0 s to its first token and a warm one 0.12 s.
 Every feature is an OpenSpec change in `openspec/changes/`. Each spec scenario has a test with the same name.
 
 ## Known limitations
+
+**Router labels: a judge that only just passed** (`add-router-labels`). The model router will learn from labels made by
+`probabilities-14b`:
+
+- **It passed exactly at the bar:** 35 of 50 agreements with the reviewer (model-assisted), 70.0%, where 35 were needed. The
+  best constant answer reaches 56.0% (28 of 50). Cohen's kappa is 0.42, where 0.4 was needed.
+- **The true agreement is uncertain:** the Wilson 95% interval is 56.2% to 80.9%. Its lower end is about the constant answer's
+  level.
+- **It did badly on the Claude reference:** 16 of 30 (53.3%), below the constant answer "small is as good" (20 of 30, 66.7%).
+  Those verdicts only chose between the two candidates.
+- **The labels are noisy:** about 30% disagree with the reviewer.
+- **The errors lean towards the small model:** the judge called the small answer as good in 31 of the 50 rows, the reviewer
+  in 22. Of the 15 disagreements, 12 are label 1 where the reviewer preferred the large answer. A router trained on these
+  labels may therefore send too much to the small model.
+- **The answer order still matters:** the two orders name different winners in 53.9% of the trial rows (55 of 102). The label
+  averages them.
+
+Judge labels may therefore train and choose a router, but its quality must also be checked on human verdicts for a fresh sample of
+routed answers. Judge and human figures are reported separately.
 
 **Live account answers on a 3B model** (`add-live-account-context`). The read-once test gate failed and is recorded
 as is (`evals/reports/live_account_test_result.json`), with no re-run and nothing tuned in response:
