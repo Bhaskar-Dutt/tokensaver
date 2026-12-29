@@ -51,8 +51,35 @@
       "identical": 0,
       "judged": 30,
       "agreed": 16
+    },
+    {
+      "version": "rubric-14b",
+      "method": "rubric",
+      "judge_sha256": "398b9c86d1d9f151432076a04a1cc3d4c144eaf491da87c26d9338dc995bd7a9",
+      "rows": 102,
+      "inconsistent": null,
+      "repeated": 30,
+      "identical": 25,
+      "judged": 30,
+      "agreed": 14
+    },
+    {
+      "version": "probabilities-14b",
+      "method": "probabilities",
+      "judge_sha256": "7c0a4ab43a712742559c7ebe072a3effd183384917dfb405992a12d6aad986db",
+      "rows": 102,
+      "inconsistent": 55,
+      "repeated": 0,
+      "identical": 0,
+      "judged": 30,
+      "agreed": 16
     }
   ],
-  "chosen": null,
-  "human": null
+  "chosen": "probabilities-14b",
+  "human": {
+    "judged": 50,
+    "agreed": 35,
+    "human_yes": 22,
+    "judge_yes": 31
+  }
 }
