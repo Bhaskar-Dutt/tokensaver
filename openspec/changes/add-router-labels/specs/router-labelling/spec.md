@@ -264,7 +264,8 @@ agreement, without a minimum; between equals, the one named first. It MUST NOT o
 - **THEN** it exits with an error, and records and chooses nothing
 
 ### Requirement: The reviewer's verdicts are the final gate
-Before the full run, the chosen judge MUST pass on 50 verdicts made by the reviewer on other pairs of the trial. It passes
+Before the full run, the chosen judge MUST pass on the reviewer's 50 verdicts on other pairs of the trial. They were
+made with the help of other models, so the figure MUST be called "agreement with the reviewer (model-assisted)". It passes
 only with at least 70% agreement, AND more agreements than the best constant answer on those rows, AND a Cohen's kappa of
 at least 0.4. An undefined kappa fails.
 
@@ -435,7 +436,7 @@ name different winners as the position-bias figure, and for the rubric judge eac
 - **WHEN** the report is written
 - **THEN** the disagreement rate is 100%, and every label is 1
 
-### Requirement: Judge-vs-human agreement
+### Requirement: Agreement with the reviewer
 Before the full run, `make router-human-sheet` SHALL write a sheet of 50 seeded train or validation rows of the trial, never test, with the prompt and both answers in
 blind order, without the judge's verdict. A row whose answers the reviewer has already seen with their model names, or
 has judged in another sheet, MUST be left out. The report MUST give the agreement with the reviewer's verdicts, or say
@@ -454,7 +455,7 @@ it is pending. No tool may write a verdict or overwrite a sheet that holds one.
 #### Scenario: Agreement with the reviewer is reported
 - **GIVEN** a sheet whose 50 verdicts give the judge's label in 40 rows
 - **WHEN** the report is written
-- **THEN** it gives an agreement of 80% over 50 rows, and Cohen's kappa
+- **THEN** it gives an agreement of 80% over 50 rows, called model-assisted, and Cohen's kappa, and says how the verdicts were made
 
 #### Scenario: Missing human verdicts are reported as pending
 - **GIVEN** a sheet with 10 of 50 verdicts filled in

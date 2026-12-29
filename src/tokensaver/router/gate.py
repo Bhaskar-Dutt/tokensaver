@@ -1,7 +1,7 @@
 """The trust gate for judges (add-router-labels): which judge, if any, may make the router's labels.
 
 Two stages. On the 120-row trial, 30 reference verdicts made by Claude choose between the candidates, and nothing more.
-Then the reviewer's own 50 verdicts, used once and for the chosen judge only, decide whether it may label.
+Then the reviewer's 50 verdicts (model-assisted), used once and for the chosen judge only, decide whether it may label.
 `make router-judge-trial-score` and `make router-judge-final-gate` record the counts, and the import applies the limits
 to them again, for the exact judge settings that made the labels.
 """
@@ -22,6 +22,8 @@ MAX_INCONSISTENT_PERCENT = 25  # method `verdict`
 # Method `rubric`: rows graded the same twice. Only a sanity check: greedy grading should repeat itself, so passing it
 # says nothing about being right.
 MIN_IDENTICAL_PERCENT = 90
+# What to call agreement with the reviewer's 50 verdicts. They are not blind human labels: see design decision 13.
+REVIEWER_AGREEMENT = "agreement with the reviewer (model-assisted)"
 # The reviewer's 50 verdicts. The judge must also agree more often than the best constant answer.
 MIN_AGREEMENT_PERCENT = 70
 MIN_KAPPA = Fraction(2, 5)
@@ -95,7 +97,7 @@ def cohen_kappa(
 
 
 class HumanResult(_Strict):
-    """The chosen judge against the reviewer's own verdicts."""
+    """The chosen judge against the reviewer's verdicts."""
 
     judged: int = Field(gt=0)
     agreed: int = Field(ge=0)
@@ -273,7 +275,7 @@ def describe_baseline(baseline: Baseline) -> str:
 def describe_human(result: HumanResult) -> str:
     kappa = "undefined" if result.kappa is None else f"{float(result.kappa):.2f}"
     return (
-        f"agreement with the reviewer {_share(result.agreed, result.judged)}, at least {MIN_AGREEMENT_PERCENT}%); "
+        f"{REVIEWER_AGREEMENT} {_share(result.agreed, result.judged)}, at least {MIN_AGREEMENT_PERCENT}%); "
         f"best constant answer, {describe_baseline(result.baseline)}, must be beaten; "
         f"Cohen's kappa {kappa} (at least {float(MIN_KAPPA)})"
     )

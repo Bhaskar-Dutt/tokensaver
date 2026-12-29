@@ -191,13 +191,23 @@ the tiers says whether the weak one was good enough. Points that the proposal mu
 - Arena holds general questions. No vote covers customer support, two thirds of the replay set.
 - Only Arena rows of the train and validation splits may be used; test and replay rows stay sealed.
 
+### 13. How the reviewer's 50 verdicts were made
+Recorded and committed on 2026-12-29, before any 14B result.
+- ChatGPT, Gemini and DeepSeek gave first-pass verdicts. They were unanimous in 28 rows and disputed 22.
+- The reviewer decided the 22 disputed rows.
+- A first spot-check of 9 unanimous rows changed 3 of them, so the reviewer reviewed the rest too. On a second look, two of
+  those three were changed back.
+- The figure is therefore "agreement with the reviewer (model-assisted)", never "blind human labels".
+- **Limit:** the reviewer saw the models' verdicts, so the 50 may lean towards what language models prefer. The judge is a
+  language model too, so its agreement may be higher than it would be with a person judging alone.
+
 ## Risks / Trade-offs
 
 - [The 14B judge does not load or fit on a T4] → The first trial cell shows it before any judgement. See the fallback in
   decision 11.
 - [Colab gives no GPU, or disconnects] → At most 200 responses are lost, and a later session continues.
 - [Ollama changes what a tag points to] → The digest check stops the run. The fix is a new pull on the Mac and a new pool.
-- [A 7B judge with no shop facts rewards plausible answers] → The disagreement rate and 50 human verdicts are reported before
+- [A 7B judge with no shop facts rewards plausible answers] → The disagreement rate and agreement with the reviewer (model-assisted) are reported before
   any router is trained.
 - [300 validation and 300 test rows are few] → One row is a third of a point. `add-model-router` must report ranges.
 - [A few intents are thin] → The report and the export print the counts per intent.

@@ -77,8 +77,8 @@
   - `test_averaged_orders_have_no_inconsistency_limit`
 - [x] 2.10 **Reviewer, in Colab:** run both methods on the 120 trial answers. Check that no answer is generated again.
   Copy `trial/results_rubric.parquet` and `trial/results_probabilities.parquet` to `data/raw/router/trial/`.
-- [ ] 2.11 **Reviewer only:** fill in and review the 50 verdicts of `evals/datasets/router_human_labels.csv`, then
-  say so. Nothing is computed on them before that.
+- [x] 2.11 **Reviewer only:** fill in and review the 50 verdicts of `evals/datasets/router_human_labels.csv`, then
+  say so. Nothing is computed on them before that. Confirmed on 2026-12-29; how they were made is in design decision 13.
 - [x] 2.12 Run `make router-judge-trial-score` and report every figure, with the best constant answer next to them. Result:
   no judge passed. `rubric` 60.0%, `probabilities` 53.3%; always "small is as good" 66.7% (design decision 10).
 - [x] 2.13 Add the last attempt (decision 11): check the 14B judge's id, licence and size; add `rubric-14b` and

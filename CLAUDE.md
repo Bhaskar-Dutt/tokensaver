@@ -110,7 +110,8 @@ guardrails, reliability, evals, observability.
   reviewer's 50 verdicts, for the chosen judge only: >= 70% agreement AND more than the best constant answer AND Cohen's
   kappa >= 0.4. If it fails, add no other judge: stop and propose training on Arena 55k's human votes.
   NEVER compute anything on the 50, nor run `make router-judge-final-gate REVIEWED=yes`, before the reviewer says in the
-  chat that they have reviewed them; it works once. NEVER change these limits, the prompts or the margin, or edit
+  chat that they have reviewed them; it works once. Call the figure "agreement with the reviewer (model-assisted)", never "blind human labels"
+  (design decision 13). NEVER change these limits, the prompts or the margin, or edit
   `evals/reports/router_judge_gate.json` by hand; only the two `make router-judge-*` scoring targets write it.
 - The final replay set (`data/processed/replay_test.parquet`) holds out 3,000 queries (2,000 Bitext, 1,000 Arena);
   `make final-eval` replays its 1,000-query `in_final_replay` subset. It is never used by PR or nightly evals.

@@ -21,7 +21,12 @@ import pyarrow.parquet as pq
 
 from tokensaver.data.pipeline import write_parquet_atomic
 from tokensaver.data.revisions import sha256_file
-from tokensaver.router.gate import HUMAN_ROWS, check_gate, cohen_kappa
+from tokensaver.router.gate import (
+    HUMAN_ROWS,
+    REVIEWER_AGREEMENT,
+    check_gate,
+    cohen_kappa,
+)
 from tokensaver.router.judging import (
     CHECKS,
     read_grade,
@@ -593,7 +598,10 @@ def build_report(processed: Path, sheet: Path, sheet_seed: int) -> str:
         + ", ".join(f"{s} {invalid[s]}" for s in TUNING_SPLITS)
         + f" (limit {MAX_INVALID_SHARE:.0%}).",
         "",
-        "## Judge vs human",
+        "## Judge vs reviewer (model-assisted)",
+        "",
+        "ChatGPT, Gemini and DeepSeek gave first-pass verdicts; the reviewer decided the disputed rows and reviewed the",
+        "rest. These are not blind human labels.",
         "",
     ]
     human = human_agreement(rows, sheet, sheet_seed)
@@ -608,6 +616,6 @@ def build_report(processed: Path, sheet: Path, sheet_seed: int) -> str:
             else f"{human.kappa:.2f}"
         )
         lines.append(
-            f'Agreement on "the small answer is as good": {_share(human.agreed, human.rows)}; Cohen\'s kappa {kappa}.'
+            f'{REVIEWER_AGREEMENT.capitalize()} on "the small answer is as good": {_share(human.agreed, human.rows)}; Cohen\'s kappa {kappa}.'
         )
     return "\n".join(lines) + "\n"

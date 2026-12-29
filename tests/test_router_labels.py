@@ -797,7 +797,10 @@ def test_a_judge_that_passes_the_final_gate_may_label(
     labels.write_rows(lines, trial.human_sheet)
     assert trial.run("final", "--reviewed") == 0
     out = capsys.readouterr().out
-    assert "agreement with the reviewer 100.0% (50 of 50, at least 70%)" in out
+    assert (
+        "agreement with the reviewer (model-assisted) 100.0% (50 of 50, at least 70%)"
+        in out
+    )
     assert "v1 passed. Set `judge_prompt`" in out
     gate.check_gate(SETTINGS["judge"], trial.gate)
 
@@ -821,7 +824,10 @@ def test_labels_of_a_prompt_that_has_not_passed_are_refused(
             "was not chosen",
         ),
         (gate_record([passes]), "50 verdicts are pending"),
-        (gate_record([passes], failed), "agreement with the reviewer 68.0%"),
+        (
+            gate_record([passes], failed),
+            "agreement with the reviewer (model-assisted) 68.0%",
+        ),
     ):
         project.gate.unlink(missing_ok=True)
         if record is not None:
@@ -920,6 +926,8 @@ def test_agreement_with_the_reviewer_is_reported(tmp_path: Path) -> None:
     assert (
         f"80.0% (40 of 50); Cohen's kappa {(0.8 - chance) / (1 - chance):.2f}." in text
     )
+    assert "Agreement with the reviewer (model-assisted) on" in text
+    assert "These are not blind human labels." in text
 
 
 def test_missing_human_verdicts_are_reported_as_pending(tmp_path: Path) -> None:

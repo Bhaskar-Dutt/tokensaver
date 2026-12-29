@@ -7,7 +7,7 @@
 
 The 30 reference verdicts were made by Claude, so agreement with them is always called "agreement with a Claude
 reference". `score` uses them only to choose between the candidates in the config; it never opens the reviewer's sheet.
-`final` compares the chosen judge, and no other, with the reviewer's own 50 verdicts, once. `--reviewed` says that the
+`final` compares the chosen judge, and no other, with the reviewer's 50 verdicts, once. `--reviewed` says that the
 reviewer has confirmed them; without it nothing is read. The counts go to evals/reports/router_judge_gate.json, which the
 import reads. Both exit with 1 when there is no judge to go on with.
 

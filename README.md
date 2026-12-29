@@ -542,7 +542,11 @@ large one. These steps make the labels, for free (`add-router-labels`):
    `make router-judge-trial-score`. Of the `candidates` in the config, it chooses the one that agrees most with 30 blind
    verdicts made by Claude ("agreement with a Claude reference", `evals/datasets/router_judge_trial.csv`). Those verdicts
    only choose; they do not show that the judge is good.
-6. **Reviewer:** judge the 50 other blind pairs in `evals/datasets/router_human_labels.csv` (`your_verdict`: A, B or TIE).
+6. **Reviewer:** fill in `your_verdict` (A, B or TIE) for the 50 other pairs in `evals/datasets/router_human_labels.csv`.
+   These verdicts are **model-assisted**, not blind human labels. ChatGPT, Gemini and DeepSeek gave first-pass verdicts: 28
+   rows were unanimous and 22 disputed. The reviewer decided the disputed rows. A first spot-check changed 3 of 9 unanimous
+   rows, so the reviewer reviewed the rest too, and changed two of those three back on a second look. The figure is called
+   "agreement with the reviewer (model-assisted)".
 7. **Final gate, once:** when the reviewer has confirmed the 50 verdicts, run `make router-judge-final-gate REVIEWED=yes`.
    The chosen judge must agree with at least 70% of them, agree more often than the best constant answer, and reach a
    Cohen's kappa of at least 0.4. If it fails, stop: no other judge is tried. If it passes, set `judge_prompt` in the config

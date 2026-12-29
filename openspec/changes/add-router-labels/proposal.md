@@ -28,13 +28,13 @@ labels yet. This change produces them, for free, and checks them. `add-model-rou
   preference for large above a margin fixed before the run. Labels are derived at import only.
 - **Trust gate.** All four 7B judges failed on the 120-row trial, and all did worse than a constant answer. One last
   attempt repeats the two newer methods with a 14B judge. The 30 reference verdicts made by Claude only choose between the
-  two. The chosen one must then agree with at least 70% of 50 verdicts by the reviewer, beat the best constant answer on
+  two. The chosen one must then agree with at least 70% of 50 model-assisted verdicts by the reviewer, beat the best constant answer on
   them, and reach a Cohen's kappa of 0.4. This is computed once. If it fails, the change stops and training on Arena 55k's
   human votes is proposed instead. The import refuses labels from any other judge.
 - **Sealed test labels.** They go to a file of their own, and nothing in this change prints or summarises them. The
   router report in `add-model-router` reads them once.
 - **Label report.** `evals/reports/router_labels.md`: label shares, pass rates per check or the effect of the
-  answer order, and the judge's agreement with 50 verdicts by the reviewer. Train and validation rows only.
+  answer order, and the judge's agreement with the reviewer (model-assisted) on 50 rows. Train and validation rows only.
 
 ## Capabilities
 
@@ -55,8 +55,8 @@ None. The gateway does not change.
 - **New code:** `src/tokensaver/router/pool.py` and `labels.py`, `scripts/export_router_pool.py`,
   `scripts/judge_and_label.py`, `scripts/import_labels.py`, `scripts/report_router_labels.py`,
   `notebooks/judge_and_label.ipynb`.
-- **New files, committed:** `config/router_labelling.yaml`, `evals/datasets/router_human_labels.csv` (verdicts by the
-  reviewer only), `evals/reports/router_labels.md`.
+- **New files, committed:** `config/router_labelling.yaml`, `evals/datasets/router_human_labels.csv` (the reviewer's
+  model-assisted verdicts), `evals/reports/router_labels.md`.
 - **New files, not committed** (git ignores these folders): `data/processed/router_pool.parquet`,
   `router_labels.parquet` and `router_labels_test.parquet`.
 - **New folders:** `data/raw/router/` (results from Colab) and `data/llm_cache/router/`.
