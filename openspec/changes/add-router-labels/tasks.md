@@ -51,11 +51,8 @@
   - `test_the_full_run_waits_for_a_chosen_prompt`
 - [x] 2.6 Add the trust gate, before the 120-row trial: `src/tokensaver/router/gate.py`, its use in
   `scripts/compare_judge_prompts.py` and the check in the import. Add these tests and check that they pass:
-  - `test_a_prompt_within_both_limits_is_usable`
   - `test_an_invalid_verdict_counts_against_the_prompt`
-  - `test_the_usable_prompt_with_higher_agreement_is_chosen`
   - `test_the_trial_is_scored_without_its_test_rows`
-  - `test_no_usable_prompt_stops_the_change`
   - `test_an_unfinished_trial_sheet_passes_no_prompt`
   - `test_labels_of_a_prompt_that_has_not_passed_are_refused`
   - `test_the_trial_sheet_holds_no_seen_or_test_row`
@@ -78,13 +75,34 @@
   - `test_a_batch_that_does_not_fit_is_split`
   - `test_a_rubric_judge_must_repeat_its_grades`
   - `test_averaged_orders_have_no_inconsistency_limit`
-  - `test_the_trial_winner_must_also_agree_with_the_reviewer`
 - [x] 2.10 **Reviewer, in Colab:** run both methods on the 120 trial answers. Check that no answer is generated again.
   Copy `trial/results_rubric.parquet` and `trial/results_probabilities.parquet` to `data/raw/router/trial/`.
-- [ ] 2.11 **Reviewer only:** fill in the 50 verdicts of `evals/datasets/router_human_labels.csv`. Check: none is empty.
+- [ ] 2.11 **Reviewer only:** fill in and review the 50 verdicts of `evals/datasets/router_human_labels.csv`, then
+  say so. Nothing is computed on them before that.
 - [x] 2.12 Run `make router-judge-trial-score` and report every figure, with the best constant answer next to them. Result:
   no judge passed. `rubric` 60.0%, `probabilities` 53.3%; always "small is as good" 66.7% (design decision 10).
-- [ ] 2.13 **Reviewer, in Colab:** run all 2,000 rows with the winner, disconnecting once to check that it continues from
+- [x] 2.13 Add the last attempt (decision 11): check the 14B judge's id, licence and size; add `rubric-14b` and
+  `probabilities-14b`, the new gate, `make router-judge-final-gate` and the notebook cells; update the judge rule in
+  `CLAUDE.md`. Export the pool again and check that its rows are unchanged. Add these tests and check that they pass:
+  - `test_the_last_attempt_changes_the_model_only`
+  - `test_a_candidate_must_be_a_known_judge`
+  - `test_a_judge_published_in_4_bit_is_loaded_as_it_is`
+  - `test_a_one_word_judge_is_stable_up_to_the_limit`
+  - `test_the_reference_only_chooses_between_the_candidates`
+  - `test_judges_below_the_constant_answer_are_reported`
+  - `test_no_stable_candidate_stops_the_change`
+  - `test_a_candidate_without_results_is_pending`
+  - `test_the_final_gate_needs_all_three_conditions`
+  - `test_the_reviewer_s_verdicts_wait_for_the_reviewer`
+  - `test_the_final_gate_is_used_once_and_for_the_chosen_judge`
+  - `test_a_judge_that_passes_the_final_gate_may_label`
+- [ ] 2.14 **Reviewer, in Colab:** run both 14B judges on the 120 trial answers. Check that no answer is generated again, and
+  note the peak memory. Copy `trial/results_rubric-14b.parquet` and `trial/results_probabilities-14b.parquet` to
+  `data/raw/router/trial/`.
+- [ ] 2.15 Run `make router-judge-trial-score` and report which judge is chosen, with every figure.
+- [ ] 2.16 After the reviewer's confirmation of task 2.11, and not before: run `make router-judge-final-gate REVIEWED=yes`,
+  once. If it fails, stop and propose decision 12. If it passes, set `judge_prompt` and export the pool again.
+- [ ] 2.17 **Reviewer, in Colab:** run all 2,000 rows with the chosen judge, disconnecting once to check that it continues from
   the last part file. Copy the results and part files to `data/raw/router/`.
 
 ## 3. Import (Mac)
@@ -118,8 +136,8 @@
 - [ ] 4.1 Tests pass (`make test`).
 - [ ] 4.2 `make lint` passes.
 - [ ] 4.3 The evals for this change pass: `make router-label-report` exits 0 with no figure pending.
-- [ ] 4.4 Docs updated: `README.md` (the labelling steps and results), `CLAUDE.md` (commands), `.env.example` (the comments
-  on `SMALL_MODEL` and `JUDGE_MODEL`, which are now read).
+- [ ] 4.4 Docs updated: `README.md` (the labelling steps and results), `CLAUDE.md` (commands), `.env.example` (the comment
+  on `SMALL_MODEL`, which is now read; `JUDGE_MODEL` is gone).
 
 ## Workflow follow-up
 

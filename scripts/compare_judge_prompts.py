@@ -3,11 +3,13 @@
     export       uv run python scripts/compare_judge_prompts.py export        # 30 blind pairs for the reference
     human-sheet  uv run python scripts/compare_judge_prompts.py human-sheet   # 50 other blind pairs for the reviewer
     score        uv run python scripts/compare_judge_prompts.py score
+    final        uv run python scripts/compare_judge_prompts.py final --reviewed
 
 The 30 reference verdicts were made by Claude, so agreement with them is always called "agreement with a Claude
-reference". `score` picks the usable judge that agrees most with them. Then it checks that judge, and no other, against the
-reviewer's own 50 verdicts. It records the counts in evals/reports/router_judge_gate.json, which the import reads, and
-exits with 1 when no judge is usable or the winner fails with the reviewer.
+reference". `score` uses them only to choose between the candidates in the config; it never opens the reviewer's sheet.
+`final` compares the chosen judge, and no other, with the reviewer's own 50 verdicts, once. `--reviewed` says that the
+reviewer has confirmed them; without it nothing is read. The counts go to evals/reports/router_judge_gate.json, which the
+import reads. Both exit with 1 when there is no judge to go on with.
 
 Pairs that the reviewer has seen with their model names are in neither sheet, and no pair is in both. Test rows are dropped
 before any reply is read: no figure here is computed over them.
@@ -27,13 +29,16 @@ from tokensaver.router.gate import (
     SHEET_ROWS,
     TRIAL_ROWS,
     Baseline,
-    HumanResult,
+    GateError,
+    GateRecord,
+    check_chosen,
     choose,
-    count_agreed,
     describe,
     describe_baseline,
     describe_human,
+    human_result,
     prompt_result,
+    read_record,
     write_record,
 )
 from tokensaver.router.judging import read_judgement, same_grades, verdict_winner
@@ -102,6 +107,11 @@ def read_judge(
     return judge
 
 
+NO_MORE_JUDGES = (
+    "Stop here: do not start the full run, and try no other judge. Next, propose training the router on the human votes "
+    "of Arena 55k (design decision 12)."
+)
+
 Trial = dict[str, tuple[dict[str, Any], list[dict[str, Any]]]]
 
 
@@ -165,14 +175,24 @@ def sheet_verdicts(
     return out
 
 
+def check_unused(gate: Path) -> None:
+    """The reviewer's verdicts are used once, so nothing may be scored after them."""
+    if gate.exists() and read_record(gate).human is not None:
+        raise GateError(
+            f"{gate} already holds the comparison with the reviewer's verdicts, which happens only once"
+        )
+
+
 def score(
-    trial: Trial, sheet: Path, seed: int, human_sheet: Path, human_seed: int, gate: Path
+    trial: Trial, candidates: Sequence[str], sheet: Path, seed: int, gate: Path
 ) -> int:
+    """Record every judge's trial and choose between the candidates."""
+    check_unused(gate)
     _, any_rows = next(iter(trial.values()))
     reference = sheet_verdicts(sheet, seed, any_rows)
     if len(reference) != SHEET_ROWS:
         raise LabelError(
-            f"the trust gate needs all {SHEET_ROWS} reference verdicts, not {len(reference)}; nothing was recorded"
+            f"the trial needs all {SHEET_ROWS} reference verdicts, not {len(reference)}; nothing was recorded"
         )
     baseline = Baseline(judged=SHEET_ROWS, small_as_good=sum(reference.values()))
     print(f"Best constant answer on the reference, {describe_baseline(baseline)}.\n")
@@ -185,47 +205,69 @@ def score(
             )
         result = prompt_result(judge, rows, reference)
         results.append(result)
-        print(f"{result.version}: {'usable' if result.usable else 'NOT usable'}")
+        status = "candidate" if result.version in candidates else "failed earlier"
+        print(f"{result.version} ({judge['model']}): {status}")
         print(f"  {describe(result)}")
+        if not result.stable:
+            print("  NOT stable")
         if result.agreed < baseline.agreed:
             print("  below the best constant answer")
         print_shares(result.method, rows)
 
-    # Only the winner meets the reviewer's verdicts: trying every judge on them would make them a second trial.
-    chosen = choose(results)
-    human, done = None, 0
-    if chosen is not None:
-        rows = trial[chosen][1]
-        verdicts = sheet_verdicts(human_sheet, human_seed, rows)
-        done = len(verdicts)
-        if done == HUMAN_ROWS:
-            human = HumanResult(judged=done, agreed=count_agreed(rows, verdicts))
-    write_record(results, gate, human, baseline)
+    chosen = choose(results, candidates)
+    record = GateRecord(
+        reference_baseline=baseline,
+        candidates=list(candidates),
+        prompts=results,
+        chosen=chosen,
+    )
+    write_record(record, gate)
     print(f"\nrecorded in {gate}")
-    if chosen is None:
-        print("No judge passed the trust gate. Stop here: do not start the full run.")
-        return 1
-    print(f"Winner of the trial: {chosen}.")
-    if human is None:
-        print(
-            f"Pending: {done} of {HUMAN_ROWS} pairs judged by the reviewer. Do not start the full run yet."
-        )
+    if missing := [c for c in candidates if c not in trial]:
+        print(f"Pending: no results yet of {', '.join(missing)}. No judge is chosen.")
         return 0
-    print(f"  {describe_human(human)}")
-    if not human.passed:
-        print(
-            f"{chosen} failed with the reviewer. Stop here: do not start the full run."
-        )
+    if chosen is None:
+        print(f"No candidate is stable. {NO_MORE_JUDGES}")
         return 1
     print(
-        f"{chosen} passed both stages. Set `judge_prompt` to it in config/router_labelling.yaml, then run `make router-pool`."
+        f"Chosen for the final gate: {chosen}. The reference only chooses; it does not show that the judge is good."
+    )
+    print(
+        f"Do not start the full run yet. Once the reviewer has confirmed the {HUMAN_ROWS} verdicts: "
+        "make router-judge-final-gate REVIEWED=yes"
+    )
+    return 0
+
+
+def final(pool: Path, trial: Path, human_sheet: Path, seed: int, gate: Path) -> int:
+    """The chosen judge against the reviewer's verdicts: once, and no other judge."""
+    check_unused(gate)
+    record = read_record(gate)
+    if record.chosen is None:
+        raise GateError("no judge has been chosen by the trial")
+    judge, rows = results_of(pool, trial, [record.chosen])[record.chosen]
+    check_chosen(judge, record)
+    verdicts = sheet_verdicts(human_sheet, seed, rows)
+    if len(verdicts) != HUMAN_ROWS:
+        raise LabelError(
+            f"the final gate needs all {HUMAN_ROWS} verdicts of the reviewer, not {len(verdicts)}; nothing was compared"
+        )
+    human = human_result(rows, verdicts)
+    write_record(record.model_copy(update={"human": human}), gate)
+    print(f"{record.chosen}: {describe_human(human)}")
+    print(f"recorded in {gate}")
+    if not human.passed:
+        print(f"{record.chosen} failed the final gate. {NO_MORE_JUDGES}")
+        return 1
+    print(
+        f"{record.chosen} passed. Set `judge_prompt` to it in config/router_labelling.yaml, then run `make router-pool`."
     )
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("action", choices=("export", "human-sheet", "score"))
+    parser.add_argument("action", choices=("export", "human-sheet", "score", "final"))
     parser.add_argument("--trial", type=Path, default=TRIAL_DIR)
     parser.add_argument("--pool", type=Path, default=POOL)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
@@ -233,22 +275,38 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--human-sheet", type=Path, default=HUMAN_SHEET)
     parser.add_argument("--gate", type=Path, default=GATE)
     parser.add_argument("--versions", nargs="+", help="default: every judge in config")
+    parser.add_argument("--candidates", nargs="+", help="default: those in config")
+    parser.add_argument(
+        "--reviewed",
+        action="store_true",
+        help="final: the reviewer has confirmed the 50 verdicts",
+    )
     args = parser.parse_args(argv)
 
     try:
         config = load_config(args.config)
         seed = config.trial_sheet_seed
         versions = args.versions or list(config.judges)
-        if args.action == "score":
-            trial = results_of(args.pool, args.trial, versions)
-            return score(
-                trial,
-                args.sheet,
-                seed,
-                args.human_sheet,
-                config.sheet_seed,
-                args.gate,
+        candidates = args.candidates or config.candidates
+        if args.action == "final":
+            if not args.reviewed:
+                raise GateError(
+                    f"the reviewer has not confirmed the {HUMAN_ROWS} verdicts (--reviewed); nothing was read"
+                )
+            return final(
+                args.pool, args.trial, args.human_sheet, config.sheet_seed, args.gate
             )
+        if args.action == "score":
+            # Candidates are judged last; without their results the earlier judges are still recorded.
+            there = [
+                v
+                for v in versions
+                if v not in candidates or (args.trial / f"results_{v}.parquet").exists()
+            ]
+            trial = results_of(args.pool, args.trial, there)
+            if not trial:
+                raise LabelError(f"no results in {args.trial}")
+            return score(trial, candidates, args.sheet, seed, args.gate)
         # The sheets show answers only, and every judge saw the same ones.
         _, rows = results_of(args.pool, args.trial, versions[:1])[versions[0]]
         if args.action == "export":

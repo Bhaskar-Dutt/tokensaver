@@ -1,4 +1,4 @@
-.PHONY: up up-obs down run db-migrate test test-ollama lint okf-validate data-bitext data data-live-vocabulary data-live-synthetic train-live-data eval-live-data bench-prompt-cache router-pool router-judge-trial-export router-human-sheet router-judge-trial-score router-import router-label-report eval-fast eval-live-account-test eval-nightly eval-import final-eval
+.PHONY: up up-obs down run db-migrate test test-ollama lint okf-validate data-bitext data data-live-vocabulary data-live-synthetic train-live-data eval-live-data bench-prompt-cache router-pool router-judge-trial-export router-human-sheet router-judge-trial-score router-judge-final-gate router-import router-label-report eval-fast eval-live-account-test eval-nightly eval-import final-eval
 
 up:
 	docker compose up -d
@@ -70,6 +70,10 @@ router-human-sheet:
 
 router-judge-trial-score:
 	uv run python scripts/compare_judge_prompts.py score
+
+# Once, for the chosen judge only, and only after the reviewer has confirmed the 50 verdicts: REVIEWED=yes.
+router-judge-final-gate:
+	uv run python scripts/compare_judge_prompts.py final $(if $(filter yes,$(REVIEWED)),--reviewed)
 
 router-import:
 	uv run python scripts/import_labels.py

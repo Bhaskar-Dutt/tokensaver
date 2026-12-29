@@ -86,10 +86,10 @@ def read_ollama(base_url: str, client: httpx.Client | None = None) -> OllamaMode
     return OllamaModels(str(version), {str(m["name"]): str(m["digest"]) for m in tags})
 
 
-def judge_settings(model: str, version: str, judge: JudgeConfig) -> dict[str, Any]:
+def judge_settings(version: str, judge: JudgeConfig) -> dict[str, Any]:
     out: dict[str, Any] = {
         "version": version,
-        "model": model,
+        "model": judge.model,
         "revision": judge.revision,
         "system_prompt": judge.system_prompt,
         "user_prompt": judge.user_prompt,
@@ -128,12 +128,10 @@ def labelling_settings(
             "seed": config.answer.seed,
             "max_tokens": settings.max_output_tokens,
         },
-        "judge": judge_settings(
-            settings.judge_model, config.judge_prompt, config.judge
-        ),
+        "judge": judge_settings(config.judge_prompt, config.judge),
         # The other prompts, for `--judge-prompt` in a trial. They label nothing.
         "other_judges": {
-            version: judge_settings(settings.judge_model, version, judge)
+            version: judge_settings(version, judge)
             for version, judge in config.judges.items()
             if version != config.judge_prompt
         },

@@ -15,7 +15,7 @@ labels yet. This change produces them, for free, and checks them. `add-model-rou
   would without a signed-in customer. Questions that name an id are left out: the gateway answers them itself.
 - **Answers (Colab).** `notebooks/judge_and_label.ipynb` runs Ollama on the free T4 and answers with the same
   `llama3.2:1b` and `llama3.2:3b` tags as the gateway. It stops if their digests differ from the Mac's.
-- **Judging (Colab).** `JUDGE_MODEL` (Qwen2.5-7B-Instruct, 4-bit, the only Hugging Face weights) compares the two
+- **Judging (Colab).** An open instruct model of at most 14B (Qwen2.5 in 4-bit, the only Hugging Face weights) compares the two
   answers blind, twice, with the order swapped. Both raw verdicts are saved. The config holds every judge prompt by
   name, so two prompts can be compared on the same answers.
 - **Checkpoints and cache.** Every response is saved to Google Drive in batches of 200, keyed by a hash of model,
@@ -26,9 +26,11 @@ labels yet. This change produces them, for free, and checks them. `add-model-rou
   is graded alone on four checks, and label 1 means the small answer passes every check that the large one passes.
   *Probabilities:* the judge's probabilities of A, B and tie are averaged over both orders, and label 0 needs a
   preference for large above a margin fixed before the run. Labels are derived at import only.
-- **Trust gate.** On a 120-row trial a judge must be stable and agree with at least 70% of 30 reference verdicts made by
-  Claude. The winner must then agree with at least 70% of 50 verdicts by the reviewer, before the full run. If none
-  passes, the change stops. The import refuses labels from any other judge.
+- **Trust gate.** All four 7B judges failed on the 120-row trial, and all did worse than a constant answer. One last
+  attempt repeats the two newer methods with a 14B judge. The 30 reference verdicts made by Claude only choose between the
+  two. The chosen one must then agree with at least 70% of 50 verdicts by the reviewer, beat the best constant answer on
+  them, and reach a Cohen's kappa of 0.4. This is computed once. If it fails, the change stops and training on Arena 55k's
+  human votes is proposed instead. The import refuses labels from any other judge.
 - **Sealed test labels.** They go to a file of their own, and nothing in this change prints or summarises them. The
   router report in `add-model-router` reads them once.
 - **Label report.** `evals/reports/router_labels.md`: label shares, pass rates per check or the effect of the
@@ -58,9 +60,11 @@ None. The gateway does not change.
 - **New files, not committed** (git ignores these folders): `data/processed/router_pool.parquet`,
   `router_labels.parquet` and `router_labels_test.parquet`.
 - **New folders:** `data/raw/router/` (results from Colab) and `data/llm_cache/router/`.
-- **New env vars:** none. `SMALL_MODEL` and `JUDGE_MODEL`, already in `.env.example`, are read for the first time.
-- **Dependencies:** none on the Mac. Colab installs Ollama and `bitsandbytes` for the session.
+- **Env vars:** none new. `SMALL_MODEL` is read for the first time. `JUDGE_MODEL`, never used, is removed: a judge is a
+  model with a pinned commit, and both are in `config/router_labelling.yaml`.
+- **Dependencies:** none on the Mac. Colab installs Ollama, `bitsandbytes` and `gptqmodel` for the session.
 - **Make targets:** `router-pool`, `router-judge-trial-export`, `router-human-sheet`, `router-judge-trial-score`,
+  `router-judge-final-gate`,
   `router-import`, `router-label-report`.
 - **Project rule changed:** `CLAUDE.md` and `openspec/config.yaml` say only `make final-eval` reads test splits. This
   adds a second, narrow exception: this change may export and label 300 `queries_test` rows, but evaluates nothing on

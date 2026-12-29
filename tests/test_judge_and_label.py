@@ -1,8 +1,10 @@
 """add-router-labels, task group 2: answering, judging and checkpoints, with fake models. No torch, no Ollama."""
 
 import json
+import sys
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pyarrow.parquet as pq
@@ -299,6 +301,37 @@ def test_a_batch_that_does_not_fit_is_split() -> None:
 
     with pytest.raises(jl.LabellingError, match="does not fit"):
         jl.in_halves(never, prompts, MemoryError, lambda: None)
+
+
+def test_a_judge_published_in_4_bit_is_loaded_as_it_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: dict[str, Any] = {}
+
+    def load(model: str, **options: Any) -> None:
+        asked[model] = options
+
+    def config(model: str, revision: str) -> SimpleNamespace:
+        ready = {"quant_method": "awq", "bits": 4} if model == "test/awq" else None
+        return SimpleNamespace(quantization_config=ready)
+
+    torch = SimpleNamespace(
+        float16="float16", cuda=SimpleNamespace(memory_allocated=lambda: 0)
+    )
+    transformers = SimpleNamespace(
+        AutoTokenizer=SimpleNamespace(from_pretrained=lambda *a, **k: None),
+        AutoConfig=SimpleNamespace(from_pretrained=config),
+        AutoModelForCausalLM=SimpleNamespace(from_pretrained=load),
+        BitsAndBytesConfig=lambda **options: options,
+    )
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
+    for model in ("test/awq", "test/full"):
+        jl.TransformersJudge(model, "c" * 40)
+    assert {o["revision"] for o in asked.values()} == {"c" * 40}
+    assert asked["test/awq"]["dtype"] == "float16"
+    assert "quantization_config" not in asked["test/awq"]
+    assert asked["test/full"]["quantization_config"]["load_in_4bit"] is True
 
 
 def test_an_unknown_judge_prompt_stops_the_run(tmp_path: Path) -> None:

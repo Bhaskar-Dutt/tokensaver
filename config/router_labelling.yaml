@@ -29,13 +29,19 @@ bitext_system_prompt: >-
   You are a customer support assistant for an online shop. Answer the customer's question clearly, politely and
   briefly.
 
-# The judge in use. `judges` holds the alternatives; the trial compares them on the same answers. v1 and v2 failed the
-# trust gate on 2026-12-28, so the import refuses their labels until another judge is chosen here.
+# The judge in use. `judges` holds the alternatives; the trial compares them on the same answers. All four 7B judges failed
+# the trust gate (2026-12-29), so the import refuses labels until a judge that has passed is named here.
 judge_prompt: v1
+
+# The last attempt, fixed on 2026-12-29 before any run: only these can still be chosen. The 30 Claude-reference verdicts
+# choose between them (a tie goes to the first), then the reviewer's 50 verdicts decide, once. If that fails, there are no
+# more judges.
+candidates: [rubric-14b, probabilities-14b]
 
 judges:
   v1:
-    # The commit of JUDGE_MODEL (Qwen/Qwen2.5-7B-Instruct, Apache-2.0, no login), checked 2026-12-27.
+    # Apache-2.0, no login; the commit was checked on 2026-12-27.
+    model: Qwen/Qwen2.5-7B-Instruct
     revision: a09a35458c702b33eeacc393d103063234e8bc28
     max_tokens: 5
     system_prompt: >-
@@ -65,6 +71,7 @@ judges:
   # v2 (after the 40-row trial): the judge said tie once in 56 verdicts, and picked by position instead. It also rewarded
   # length. This prompt makes a tie normal and names what counts.
   v2:
+    model: Qwen/Qwen2.5-7B-Instruct
     revision: a09a35458c702b33eeacc393d103063234e8bc28
     max_tokens: 5
     system_prompt: >-
@@ -100,8 +107,9 @@ judges:
 
   # Method 1 (after v1 and v2 failed the trust gate): each answer is graded on its own, so there is no order to be biased
   # by. Label 1 when the small answer passes every check that the large one passes.
-  rubric:
+  rubric: &rubric
     method: rubric
+    model: Qwen/Qwen2.5-7B-Instruct
     revision: a09a35458c702b33eeacc393d103063234e8bc28
     max_tokens: 40
     system_prompt: >-
@@ -143,8 +151,9 @@ judges:
 
   # Method 2: the pair prompt of v1, but the judge's probabilities of A, B and TIE are read instead of one word, and
   # averaged over both answer orders.
-  probabilities:
+  probabilities: &probabilities
     method: probabilities
+    model: Qwen/Qwen2.5-7B-Instruct
     revision: a09a35458c702b33eeacc393d103063234e8bc28
     max_tokens: 1
     # Label 0 only when P(large) - P(small), averaged over both orders, is above this. Set on 2026-12-28, before the run.
@@ -154,3 +163,16 @@ judges:
       You compare two answers that an assistant gave to the same conversation. Decide which answer serves the user
       better.
     user_prompt: *pair_prompt
+
+  # The last attempt: the two methods above with a larger judge. `<<` copies everything else, so the prompts, the
+  # parameters and the margin cannot drift. The model is Qwen's own 4-bit build (AWQ, Apache-2.0, no login, 9.3 GiB);
+  # the commit was checked on 2026-12-29.
+  rubric-14b:
+    <<: *rubric
+    model: &judge_14b Qwen/Qwen2.5-14B-Instruct-AWQ
+    revision: &judge_14b_commit 539535859b135b0244c91f3e59816150c8056698
+
+  probabilities-14b:
+    <<: *probabilities
+    model: *judge_14b
+    revision: *judge_14b_commit

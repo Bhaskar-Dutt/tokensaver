@@ -21,7 +21,7 @@ import pyarrow.parquet as pq
 
 from tokensaver.data.pipeline import write_parquet_atomic
 from tokensaver.data.revisions import sha256_file
-from tokensaver.router.gate import HUMAN_ROWS, check_gate
+from tokensaver.router.gate import HUMAN_ROWS, check_gate, cohen_kappa
 from tokensaver.router.judging import (
     CHECKS,
     read_grade,
@@ -162,7 +162,6 @@ def check_results(
     for name, model in (
         ("small", settings.small_model),
         ("large", settings.large_model),
-        ("judge", settings.judge_model),
     ):
         if wanted[name]["model"] != model:
             raise LabelError(
@@ -459,10 +458,8 @@ def human_agreement(
         return Agreement(len(pairs), max(len(rows), 1))
     agreed = sum(human == judge for human, judge in pairs)
     n = len(pairs)
-    human_yes, judge_yes = sum(h for h, _ in pairs) / n, sum(j for _, j in pairs) / n
-    chance = human_yes * judge_yes + (1 - human_yes) * (1 - judge_yes)
-    kappa = None if chance == 1 else (agreed / n - chance) / (1 - chance)
-    return Agreement(n, len(rows), agreed, kappa)
+    kappa = cohen_kappa(n, agreed, sum(h for h, _ in pairs), sum(j for _, j in pairs))
+    return Agreement(n, len(rows), agreed, None if kappa is None else float(kappa))
 
 
 def _share(part: int, whole: int) -> str:

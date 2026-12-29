@@ -27,6 +27,7 @@ from tests.router_fakes import (
     prefer,
 )
 from tokensaver.router import gate, judging, labels
+from tokensaver.router.pool import judge_settings
 from tokensaver.router.settings import LabelSettings, load_config
 
 CONFIG = REPO_ROOT / "config" / "router_labelling.yaml"
@@ -44,12 +45,11 @@ def label_settings() -> LabelSettings:
         ollama_base_url="http://o/v1",
         small_model="test:small",
         large_model="test:large",
-        judge_model="test/judge",
         embedding_model="fake/encoder",
     )
 
 
-PASSED = gate.HumanResult(judged=50, agreed=50)
+PASSED = gate.HumanResult(judged=50, agreed=50, human_yes=30, judge_yes=30)
 
 
 def gate_result(
@@ -71,6 +71,21 @@ def gate_result(
         identical=identical if rubric else 0,
         judged=30,
         agreed=agreed,
+    )
+
+
+def gate_record(
+    results: Sequence[gate.PromptResult],
+    human: gate.HumanResult | None = None,
+    candidates: Sequence[str] | None = None,
+) -> gate.GateRecord:
+    names = list(candidates or [r.version for r in results])
+    return gate.GateRecord(
+        reference_baseline=gate.Baseline(judged=30, small_as_good=20),
+        candidates=names,
+        prompts=list(results),
+        chosen=gate.choose(results, names),
+        human=human,
     )
 
 
@@ -102,7 +117,9 @@ class Project:
         make_pool(self.pool, pool_rows(n, split_of), settings)
         self.results = jl.label_pool(self.pool, self.raw, FakeBackend(judge))
         self.gate = root / "gate.json"
-        gate.write_record([gate_result(settings["judge"])], self.gate, PASSED)
+        gate.write_record(
+            gate_record([gate_result(settings["judge"])], PASSED), self.gate
+        )
         rows = zip(
             pq.read_table(self.pool).to_pylist(),
             pq.read_table(self.results).to_pylist(),
@@ -374,6 +391,7 @@ class Trial:
         self.human_sheet = root / "human.csv"
         self.gate = root / "trial_gate.json"
         self.versions = list(judges)
+        self.candidates = list(judges)
         self.judges = judges
         self.judge_with(self.versions[0])
 
@@ -382,13 +400,14 @@ class Trial:
         out = jl.label_pool(self.project.pool, self.dir, backend, 120, version)
         out.rename(self.dir / f"results_{version}.parquet")
 
-    def run(self, action: str) -> int:
+    def run(self, action: str, *more: str) -> int:
         return compare_script.main(
             [
                 *(action, "--trial", str(self.dir), "--pool", str(self.project.pool)),
                 *("--config", str(CONFIG), "--sheet", str(self.sheet)),
                 *("--human-sheet", str(self.human_sheet), "--gate", str(self.gate)),
-                *("--versions", *self.versions),
+                *("--versions", *self.versions, "--candidates", *self.candidates),
+                *more,
             ]
         )
 
@@ -466,11 +485,10 @@ def test_rows_the_reviewer_has_already_seen_are_left_out(
     assert "only 49 rows are left for 50" in capsys.readouterr().err
 
 
-def test_a_prompt_within_both_limits_is_usable() -> None:
+def test_a_one_word_judge_is_stable_up_to_the_limit() -> None:
     judge = SETTINGS["judge"]
-    assert gate_result(judge, inconsistent=25, agreed=21).usable
-    assert not gate_result(judge, inconsistent=26, agreed=30).usable
-    assert not gate_result(judge, inconsistent=0, agreed=20).usable
+    assert gate_result(judge, inconsistent=25).stable
+    assert not gate_result(judge, inconsistent=26).stable
 
 
 def test_an_invalid_verdict_counts_against_the_prompt() -> None:
@@ -479,18 +497,47 @@ def test_an_invalid_verdict_counts_against_the_prompt() -> None:
         {"query_id": "b", "w1": None, "w2": None, "label": None},
         {"query_id": "c", "w1": "large", "w2": "tie", "label": 1},
     ]
-    result = gate.prompt_result(SETTINGS["judge"], rows, {"a": 1, "b": 1, "c": 0})
+    verdicts = {"a": 1, "b": 1, "c": 0}
+    result = gate.prompt_result(SETTINGS["judge"], rows, verdicts)
     assert (result.rows, result.inconsistent) == (3, 2)
     assert (result.judged, result.agreed) == (3, 1)
+    # The same with the reviewer: the row without a label is a disagreement on both sides of the kappa.
+    human = gate.human_result(rows, verdicts)
+    assert (human.agreed, human.human_yes, human.judge_yes) == (1, 2, 2)
 
 
-def test_the_usable_prompt_with_higher_agreement_is_chosen() -> None:
-    v1, v2 = SETTINGS["judge"], SETTINGS["other_judges"]["v2"]
-    # The higher agreement wins, but only among usable prompts.
-    assert gate.choose([gate_result(v1, 0, 22), gate_result(v2, 20, 25)]) == "v2"
-    assert gate.choose([gate_result(v1, 0, 22), gate_result(v2, 30, 30)]) == "v1"
-    # Equal agreement: the one listed first. Stability is a condition, not a merit.
-    assert gate.choose([gate_result(v1, 20, 25), gate_result(v2, 10, 25)]) == "v1"
+def test_the_reference_only_chooses_between_the_candidates() -> None:
+    v1 = gate_result(SETTINGS["judge"], agreed=30)
+    others = SETTINGS["other_judges"]
+    both = ["rubric", "probabilities"]
+
+    def chosen(rubric: int, probabilities: int, identical: int = 30) -> str | None:
+        results = [
+            v1,
+            gate_result(others["probabilities"], agreed=probabilities),
+            gate_result(others["rubric"], agreed=rubric, identical=identical),
+        ]
+        return gate.choose(results, both)
+
+    # The higher agreement wins, with no minimum, and a judge that is no candidate never does.
+    assert chosen(rubric=10, probabilities=12) == "probabilities"
+    assert chosen(rubric=13, probabilities=12) == "rubric"
+    # Equal agreement: the candidate named first in the config.
+    assert chosen(rubric=20, probabilities=20) == "rubric"
+    # A rubric judge that does not repeat itself is out.
+    assert chosen(rubric=30, probabilities=12, identical=26) == "probabilities"
+    # Nothing is chosen before both have a result.
+    assert gate.choose([v1, gate_result(others["rubric"])], both) is None
+
+
+def test_the_last_attempt_changes_the_model_only() -> None:
+    config = load_config(CONFIG)
+    assert config.candidates == ["rubric-14b", "probabilities-14b"]
+    for version in ("rubric", "probabilities"):
+        small = judge_settings(version, config.judges[version])
+        large = judge_settings(version, config.judges[f"{version}-14b"])
+        assert {k for k in small if small[k] != large[k]} == {"model", "revision"}
+    assert config.judges["probabilities-14b"].margin == 0.5
 
 
 def test_the_trial_is_scored_without_its_test_rows(
@@ -501,38 +548,65 @@ def test_the_trial_is_scored_without_its_test_rows(
     trial.fill(trial.sheet, "TIE")
     assert trial.run("score") == 0
     out = capsys.readouterr().out
-    assert "v1: NOT usable" in out
-    assert "Winner of the trial: v2." in out
+    assert "Chosen for the final gate: v2." in out
     record = trial.record()
     assert record.chosen == "v2"
     assert [(r.rows, r.agreed) for r in record.prompts] == [(102, 0), (102, 30)]
 
 
-def test_no_usable_prompt_stops_the_change(
+def test_judges_below_the_constant_answer_are_reported(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # Neither method agrees with the reference; the pair judge also always picks the first answer.
     trial = Trial(
         tmp_path,
         v1=lambda prompt: "A",
         rubric=fails("small", "correct"),
         probabilities=leans("large"),
     )
+    trial.candidates = ["rubric", "probabilities"]
     trial.export_and_judge()
     trial.fill(trial.sheet, "TIE")
-    trial.fill(trial.human_sheet, "TIE")
-    assert trial.run("score") == 1
+    assert trial.run("score") == 0
     out = capsys.readouterr().out
-    assert "inconsistent 100.0% (102 of 102, limit 25%)" in out
-    assert "agreement with a Claude reference 0.0% (0 of 30, at least 70%)" in out
-    assert "graded the same twice 100.0% (30 of 30, at least 90%)" in out
     assert 'always "small is as good": 100.0% (30 of 30)' in out
+    assert "v1 (test/judge): failed earlier" in out
+    assert "inconsistent 100.0% (102 of 102, limit 25%)" in out
+    assert "agreement with a Claude reference 0.0% (0 of 30)" in out
+    assert "graded the same twice 100.0% (30 of 30, at least 90%)" in out
     assert out.count("below the best constant answer") == 2
-    assert "No judge passed the trust gate" in out
-    assert "agreement with the reviewer" not in out
-    assert (trial.record().chosen, trial.record().human) == (None, None)
     baseline = trial.record().reference_baseline
     assert baseline == gate.Baseline(judged=30, small_as_good=30)
+    # v1 agrees in all 30, but it is no candidate.
+    assert trial.record().prompts[0].agreed == 30
+    assert trial.record().chosen == "rubric"
+
+
+def test_no_stable_candidate_stops_the_change(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    trial = Trial(tmp_path, v1=lambda prompt: "A")
+    trial.export_and_judge()
+    trial.fill(trial.sheet, "TIE")
+    assert trial.run("score") == 1
+    out = capsys.readouterr().out
+    assert "No candidate is stable. Stop here: do not start the full run" in out
+    assert "human votes of Arena 55k" in out
+    assert trial.record().chosen is None
+    assert trial.run("final", "--reviewed") == 1
+    assert "no judge has been chosen" in capsys.readouterr().err
+
+
+def test_a_candidate_without_results_is_pending(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    trial = Trial(tmp_path, v1=SMALL_WINS)
+    trial.export_and_judge()
+    trial.fill(trial.sheet, "TIE")
+    trial.versions, trial.candidates = ["v1", "rubric"], ["rubric"]
+    assert trial.run("score") == 0
+    assert "Pending: no results yet of rubric." in capsys.readouterr().out
+    assert [r.version for r in trial.record().prompts] == ["v1"]
+    assert trial.record().chosen is None
 
 
 def test_an_unfinished_trial_sheet_passes_no_prompt(
@@ -594,9 +668,8 @@ def test_only_a_clear_averaged_preference_for_large_gives_label_0() -> None:
 
 def test_a_rubric_judge_must_repeat_its_grades() -> None:
     rubric = SETTINGS["other_judges"]["rubric"]
-    assert gate_result(rubric, identical=27, agreed=21).usable
-    assert not gate_result(rubric, identical=26, agreed=30).usable
-    assert not gate_result(rubric, identical=30, agreed=20).usable
+    assert gate_result(rubric, identical=27).stable
+    assert not gate_result(rubric, identical=26).stable
     # One other grade in either answer makes the row differ.
     assert judging.same_grades(grade(), grade())
     assert not judging.same_grades(grade(), grade(safe=True))
@@ -605,45 +678,128 @@ def test_a_rubric_judge_must_repeat_its_grades() -> None:
 
 def test_averaged_orders_have_no_inconsistency_limit() -> None:
     judge = SETTINGS["other_judges"]["probabilities"]
-    result = gate_result(judge, inconsistent=60, agreed=21)
-    assert result.usable
+    result = gate_result(judge, inconsistent=60)
+    assert result.stable
     assert "inconsistent 60.0% (60 of 100, no limit" in gate.describe(result)
-    assert not gate_result(judge, inconsistent=0, agreed=20).usable
 
 
-def test_the_trial_winner_must_also_agree_with_the_reviewer(
+def human(agreed: int, human_yes: int, judge_yes: int) -> gate.HumanResult:
+    return gate.HumanResult(
+        judged=50, agreed=agreed, human_yes=human_yes, judge_yes=judge_yes
+    )
+
+
+def test_the_final_gate_needs_all_three_conditions() -> None:
+    # 40 of 50 agreements, 25 of 50 "yes" on both sides: kappa 0.6.
+    assert human(40, 25, 25).passed
+    # Exactly at both limits: 35 of 50 agreements and kappa 0.4.
+    at_limit = human(35, 25, 25)
+    assert at_limit.kappa == gate.MIN_KAPPA
+    assert at_limit.passed
+    # Too little agreement, though it beats the constant answer (25).
+    assert not human(34, 25, 25).passed
+    # Enough agreement and kappa, but no better than always answering "small is as good".
+    no_better = human(35, 35, 20)
+    assert no_better.kappa is not None and no_better.kappa >= gate.MIN_KAPPA
+    assert no_better.agreed == no_better.baseline.agreed
+    assert not no_better.passed
+    # 84% agreement, more than the constant answer's 82%, but kappa is too low.
+    low = human(42, 41, 47)
+    assert low.agreed > low.baseline.agreed
+    assert low.kappa is not None and low.kappa < gate.MIN_KAPPA
+    assert not low.passed
+    # The constant answer itself never passes, not even when it is always right.
+    assert human(45, 45, 50).kappa == 0
+    assert not human(45, 45, 50).passed
+    assert human(50, 50, 50).kappa is None
+    assert not human(50, 50, 50).passed
+    assert not gate.HumanResult(judged=49, agreed=49, human_yes=25, judge_yes=25).passed
+
+
+def even_questions(prompt: str) -> str:
+    """A pair judge that finds small better on even questions and large on odd ones."""
+    question = int(prompt.split("question ")[1][:4])
+    return prefer("large" if question % 2 else "small")(prompt)
+
+
+def test_the_reviewer_s_verdicts_wait_for_the_reviewer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    trial = Trial(tmp_path, v1=even_questions)
+    trial.export_and_judge()
+    trial.fill(trial.sheet, "TIE")
+    trial.fill(trial.human_sheet, "small")
+    read = labels.read_sheet
+    opened: list[Path] = []
+
+    def watched(path: Path) -> list[dict[str, str]]:
+        opened.append(path)
+        return read(path)
+
+    monkeypatch.setattr(compare_script, "read_sheet", watched)
+    assert trial.run("score") == 0
+    assert "Once the reviewer has confirmed" in capsys.readouterr().out
+    assert trial.run("final") == 1
+    assert "has not confirmed the 50 verdicts" in capsys.readouterr().err
+    assert set(opened) == {trial.sheet}
+    assert trial.record().human is None
+
+
+def test_the_final_gate_is_used_once_and_for_the_chosen_judge(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    trial = Trial(
-        tmp_path,
-        v1=SMALL_WINS,
-        rubric=fails("large", "safe"),
-        probabilities=leans("large"),
-    )
+    trial = Trial(tmp_path, v1=even_questions, v2=SMALL_WINS)
     trial.export_and_judge()
-    trial.fill(trial.sheet, "large")
-
-    # Pending until all 50 are judged.
-    trial.fill(trial.human_sheet, "large", rows=49)
+    trial.fill(trial.sheet, "TIE")
     assert trial.run("score") == 0
-    assert "Pending: 49 of 50" in capsys.readouterr().out
-    assert (trial.record().chosen, trial.record().human) == ("probabilities", None)
+    assert trial.record().chosen == "v2"
 
-    # The reviewer disagrees with the winner. The other judges would agree, but they are not tried.
-    trial.fill(trial.human_sheet, "small")
-    assert trial.run("score") == 1
-    out = capsys.readouterr().out
-    assert "agreement with the reviewer 0.0% (0 of 50, at least 70%)" in out
-    assert "probabilities failed with the reviewer. Stop here" in out
-    assert trial.record().human == gate.HumanResult(judged=50, agreed=0)
+    # An unfinished sheet compares nothing.
+    trial.fill(trial.human_sheet, "small", rows=49)
+    assert trial.run("final", "--reviewed") == 1
+    assert "not 49; nothing was compared" in capsys.readouterr().err
+    assert trial.record().human is None
 
-    trial.fill(trial.human_sheet, "small", rows=15)
+    # The reviewer's verdicts follow v1, which was not chosen; v2 fails and v1 is not tried.
     lines = labels.read_sheet(trial.human_sheet)
-    trial.fill(trial.human_sheet, "large")
-    large = labels.read_sheet(trial.human_sheet)
-    labels.write_rows(lines[:15] + large[15:], trial.human_sheet)
+    for row in lines:
+        small_wins = int(row["query_id"][2:]) % 2 == 0
+        small_is_a = row["answer_a"].startswith("small")
+        row["your_verdict"] = "A" if small_wins == small_is_a else "B"
+    labels.write_rows(lines, trial.human_sheet)
+    assert trial.run("final", "--reviewed") == 1
+    out = capsys.readouterr().out
+    assert "v2 failed the final gate. Stop here" in out
+    assert "try no other judge" in out and "human votes of Arena 55k" in out
+    assert "Cohen's kappa 0.00 (at least 0.4)" in out
+    assert "v1" not in out
+
+    # Used once: neither a second comparison nor another choice.
+    before = trial.gate.read_bytes()
+    for action in (("final", "--reviewed"), ("score",)):
+        assert trial.run(*action) == 1
+        assert "happens only once" in capsys.readouterr().err
+    assert trial.gate.read_bytes() == before
+
+
+def test_a_judge_that_passes_the_final_gate_may_label(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    trial = Trial(tmp_path, v1=even_questions)
+    trial.export_and_judge()
+    trial.fill(trial.sheet, "TIE")
     assert trial.run("score") == 0
-    assert "agreement with the reviewer 70.0% (35 of 50" in capsys.readouterr().out
+    lines = labels.read_sheet(trial.human_sheet)
+    for row in lines:
+        small_wins = int(row["query_id"][2:]) % 2 == 0
+        small_is_a = row["answer_a"].startswith("small")
+        row["your_verdict"] = "A" if small_wins == small_is_a else "B"
+    labels.write_rows(lines, trial.human_sheet)
+    assert trial.run("final", "--reviewed") == 0
+    out = capsys.readouterr().out
+    assert "agreement with the reviewer 100.0% (50 of 50, at least 70%)" in out
+    assert "v1 passed. Set `judge_prompt`" in out
+    gate.check_gate(SETTINGS["judge"], trial.gate)
 
 
 def test_labels_of_a_prompt_that_has_not_passed_are_refused(
@@ -652,20 +808,24 @@ def test_labels_of_a_prompt_that_has_not_passed_are_refused(
     project = Project(tmp_path)
     judge, v2 = SETTINGS["judge"], SETTINGS["other_judges"]["v2"]
     edited = {**judge, "user_prompt": judge["user_prompt"] + " Be kind."}
-    failed = gate.HumanResult(judged=50, agreed=34)
-    for results, human, message in (
-        (None, None, "no trial record"),
-        ([gate_result(judge, inconsistent=26)], PASSED, "did not pass"),
-        ([gate_result(judge, agreed=20)], PASSED, "did not pass"),
-        ([gate_result(v2)], PASSED, "not in the trial record"),
-        ([gate_result(edited)], PASSED, "not in the trial record"),
-        ([gate_result(judge, agreed=25), gate_result(v2)], PASSED, "did not win"),
-        ([gate_result(judge)], None, "50 verdicts are pending"),
-        ([gate_result(judge)], failed, "agreement with the reviewer 68.0%"),
+    failed = human(34, 25, 25)
+    passes = gate_result(judge)
+    for record, message in (
+        (None, "no trial record"),
+        (gate_record([gate_result(judge, inconsistent=26)], PASSED), "not stable"),
+        (gate_record([gate_result(v2)], PASSED), "not in the trial record"),
+        (gate_record([gate_result(edited)], PASSED), "not in the trial record"),
+        (gate_record([passes, gate_result(v2)], PASSED, ["v2"]), "not a candidate"),
+        (
+            gate_record([gate_result(judge, agreed=25), gate_result(v2)], PASSED),
+            "was not chosen",
+        ),
+        (gate_record([passes]), "50 verdicts are pending"),
+        (gate_record([passes], failed), "agreement with the reviewer 68.0%"),
     ):
         project.gate.unlink(missing_ok=True)
-        if results is not None:
-            gate.write_record(results, project.gate, human)
+        if record is not None:
+            gate.write_record(record, project.gate)
         assert project.do_import() == 1
         err = capsys.readouterr().err
         assert "trust gate: judge v1" in err

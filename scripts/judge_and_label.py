@@ -576,9 +576,14 @@ def in_halves(
 
 
 class TransformersJudge:
-    """The judge in 4-bit, answering greedily. Needs a CUDA GPU and bitsandbytes."""
+    """The judge in 4-bit, answering greedily. Needs a CUDA GPU.
 
-    batch_size = 8
+    A model that is published in 4-bit is loaded as it is (AWQ needs gptqmodel); any other is quantised while loading
+    (bitsandbytes).
+    """
+
+    # The 14B judge leaves about 5 GiB of a T4 free. A batch that still does not fit is split.
+    batch_size = 4
 
     def __init__(self, model: str, revision: str) -> None:
         import torch
@@ -591,15 +596,22 @@ class TransformersJudge:
         self._tokenizer = hf.AutoTokenizer.from_pretrained(
             model, revision=revision, padding_side="left"
         )
+        config = hf.AutoConfig.from_pretrained(model, revision=revision)
+        how: dict[str, Any] = {"dtype": torch.float16}  # the T4 has no bfloat16
+        if getattr(config, "quantization_config", None) is None:
+            how = {
+                "quantization_config": hf.BitsAndBytesConfig(
+                    load_in_4bit=True,
+                    bnb_4bit_quant_type="nf4",
+                    bnb_4bit_compute_dtype=torch.float16,
+                )
+            }
         self._model = hf.AutoModelForCausalLM.from_pretrained(
-            model,
-            revision=revision,
-            device_map={"": 0},
-            quantization_config=hf.BitsAndBytesConfig(
-                load_in_4bit=True,
-                bnb_4bit_quant_type="nf4",
-                bnb_4bit_compute_dtype=torch.float16,  # the T4 has no bfloat16
-            ),
+            model, revision=revision, device_map={"": 0}, **how
+        )
+        print(
+            f"judge loaded: {model}, {torch.cuda.memory_allocated() / 2**30:.1f} GiB on the GPU",
+            flush=True,
         )
 
     def generate(

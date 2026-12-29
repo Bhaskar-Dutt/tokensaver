@@ -53,7 +53,6 @@ def label_settings(root: Path, **overrides: Any) -> LabelSettings:
         "ollama_base_url": "http://ollama.test/v1",
         "small_model": "test:small",
         "large_model": "test:large",
-        "judge_model": "test/judge",
         "embedding_model": EMBEDDING_MODEL,
         "live_data_model": root / "classifier.json",
         "live_data_vocabulary": root / "vocabulary.json",
@@ -311,7 +310,9 @@ def test_the_pool_records_models_and_digests(tmp_path: Path) -> None:
     settings = read_settings(tmp_path / "pool.parquet")
     assert settings["small"] == {"model": "test:small", "digest": "aaaa"}
     assert settings["large"] == {"model": "test:large", "digest": "bbbb"}
-    assert settings["judge"]["model"] == "test/judge"
+    judge = load_config(CONFIG).judge
+    assert settings["judge"]["model"] == judge.model
+    assert settings["judge"]["revision"] == judge.revision
 
 
 def test_ollama_digests_are_read_without_loading_a_model() -> None:
@@ -328,6 +329,14 @@ def test_ollama_digests_are_read_without_loading_a_model() -> None:
         "1.2.3", {"m:1b": "d1"}
     )
     assert asked == ["/api/version", "/api/tags"]
+
+
+def test_a_candidate_must_be_a_known_judge(tmp_path: Path) -> None:
+    text = CONFIG.read_text(encoding="utf-8")
+    path = tmp_path / "config.yaml"
+    path.write_text(text.replace("[rubric-14b,", "[rubric-32b,"), encoding="utf-8")
+    with pytest.raises(LabellingConfigError, match="candidates names rubric-32b"):
+        load_config(path)
 
 
 def test_a_missing_config_key_is_named(tmp_path: Path) -> None:

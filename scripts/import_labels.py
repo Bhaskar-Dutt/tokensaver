@@ -3,8 +3,8 @@
     uv run python scripts/import_labels.py              # or: make router-import
 
 Reads data/raw/router/router_results.parquet and data/raw/router/parts/. Writes the labels to data/processed/ (test labels
-to a sealed file of their own) and every response to data/llm_cache/router/. Labels made by a judge that has not passed both
-stages of the trust gate are refused. Nothing about how a test query was judged is printed.
+to a sealed file of their own) and every response to data/llm_cache/router/. Labels made by a judge that has not passed the
+trust gate are refused. Nothing about how a test query was judged is printed.
 """
 
 import argparse

@@ -3,6 +3,10 @@
     "judged": 30,
     "small_as_good": 20
   },
+  "candidates": [
+    "rubric-14b",
+    "probabilities-14b"
+  ],
   "prompts": [
     {
       "version": "v1",

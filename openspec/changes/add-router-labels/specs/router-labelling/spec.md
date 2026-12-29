@@ -74,7 +74,7 @@ prompts, the generation settings and the seeds, all from settings, config and th
 take them from the pool and name no model itself.
 
 #### Scenario: Labelling settings travel with the pool
-- **GIVEN** `SMALL_MODEL`, `LARGE_MODEL` and `JUDGE_MODEL` set to three test names, and an Ollama that lists digests for the first two
+- **GIVEN** `SMALL_MODEL`, `LARGE_MODEL` and the config's judge set to three test names, and an Ollama that lists digests for the first two
 - **WHEN** the pool is exported and labelled with fake models
 - **THEN** the labelling step asks for exactly those three names, and the results record them with both digests
 
@@ -196,20 +196,20 @@ generating an answer again. Judging with a prompt the pool does not hold MUST st
 - **WHEN** labelling is asked for prompt `v3`
 - **THEN** it stops with an error naming `v3` and the prompts the pool holds, and generates nothing
 
-### Requirement: Trust gate for judge prompts
-A judge is usable only if, on the 120-row trial, its label agrees with at least 70% of 30 reference verdicts and it is
-stable. Those verdicts were made by Claude, so the figure MUST be called "agreement with a Claude reference". Only train
-and validation rows SHALL count. A row without a label does not agree.
+### Requirement: The trial compares judges with a reference
+Every judge SHALL be compared with 30 reference verdicts on the 120-row trial. Those verdicts were made by Claude, so the
+figure MUST be called "agreement with a Claude reference". Next to it the score SHALL report and record the best constant
+answer's agreement. Only train and validation rows SHALL count. A row without a label does not agree.
 
-#### Scenario: A prompt within both limits is usable
-- **GIVEN** 100 trial rows and 30 reference verdicts
-- **WHEN** one-word judges with 25 inconsistent rows and 21 agreements, 26 and 30, and 0 and 20 are checked
-- **THEN** only the first is usable
+#### Scenario: Judges below the constant answer are reported
+- **GIVEN** a reference that always calls the small answer as good, and judges that never do
+- **WHEN** the trial is scored
+- **THEN** the constant answer's 100% is reported and recorded, and each such judge is marked as below it
 
 #### Scenario: An invalid verdict counts against the prompt
 - **GIVEN** a row whose two verdicts are both invalid, and which has a reference verdict
 - **WHEN** the judge is scored
-- **THEN** the row counts as inconsistent and as a disagreement
+- **THEN** the row counts as inconsistent and as a disagreement, with the reference and with the reviewer
 
 #### Scenario: The trial is scored without its test rows
 - **GIVEN** a 120-row trial with 18 test rows
@@ -222,54 +222,104 @@ invalid reply. Method `rubric` is stable when at least 90% of the 30 reference r
 both answers when graded twice; this is a sanity check, not evidence that the grades are right. Method `probabilities` averages both orders into one label, so its order effect SHALL be
 reported and sets no limit.
 
+#### Scenario: A one-word judge is stable up to the limit
+- **GIVEN** 100 trial rows
+- **WHEN** one-word judges with 25 and with 26 inconsistent rows are checked
+- **THEN** only the first is stable
+
 #### Scenario: A rubric judge must repeat its grades
-- **GIVEN** 30 rows graded twice and enough agreement
+- **GIVEN** 30 rows graded twice
 - **WHEN** 27 and then 26 of them get identical grades
-- **THEN** the judge is usable with 27 and not with 26, and an invalid reply is never identical
+- **THEN** the judge is stable with 27 and not with 26, and an invalid reply is never identical
 
 #### Scenario: Averaged orders have no inconsistency limit
 - **GIVEN** a probabilities judge whose orders name different winners in 60% of the rows
-- **WHEN** it agrees with 21 of 30 reference verdicts, and then with 20
-- **THEN** it is usable with 21 and not with 20, and the 60% is reported
+- **WHEN** it is scored
+- **THEN** it is stable, and the 60% is reported
 
-### Requirement: The judge prompt is chosen by the gate
-The scoring SHALL record every judge's counts with a fingerprint of its settings, and choose the usable judge with the
-higher agreement; between equals, the one listed first in the config. Next to the judges it SHALL report and record the
-agreement of the best constant answer with the reference. If none is usable it MUST choose none and exit with an error.
+### Requirement: The reference only chooses between the candidates
+The config SHALL name the judges that may still be chosen; every other judge has failed and is kept as a record. The score
+SHALL record every judge's counts with a fingerprint of its settings, and choose the stable candidate with the higher
+agreement, without a minimum; between equals, the one named first. It MUST NOT open the reviewer's sheet.
 
-#### Scenario: The usable prompt with higher agreement is chosen
-- **GIVEN** a usable judge with 22 of 30 agreements, and another judge with more
-- **WHEN** the judge is chosen
-- **THEN** it is the other one if that is usable, else the first
-- **AND** between two usable judges with equal agreement it is the one listed first
+#### Scenario: The reference only chooses between the candidates
+- **GIVEN** two stable candidates with 10 and 12 agreements, and a judge with 30 that is no candidate
+- **WHEN** a judge is chosen
+- **THEN** it is the one with 12, and between equals the one named first
+- **AND** a candidate that is not stable is never chosen
 
-#### Scenario: No usable prompt stops the change
-- **GIVEN** three judges, one per method, that do not agree with the reference
+#### Scenario: A candidate without results is pending
+- **GIVEN** results of the earlier judges, and none of a candidate
 - **WHEN** the trial is scored
-- **THEN** every judge's figures and the best constant answer's are reported, none is chosen, the reviewer's verdicts are not used, and the command exits with an error that says not to start the full run
+- **THEN** the earlier judges are recorded, the score names what is missing, and no judge is chosen
+
+#### Scenario: No stable candidate stops the change
+- **GIVEN** candidates of which none is stable
+- **WHEN** the trial is scored
+- **THEN** it exits with an error that says not to start the full run, and the final gate cannot be run
 
 #### Scenario: An unfinished trial sheet passes no prompt
 - **GIVEN** a trial sheet with 29 of 30 verdicts
 - **WHEN** the trial is scored
-- **THEN** it exits with an error and records nothing
+- **THEN** it exits with an error, and records and chooses nothing
 
-### Requirement: The winner must agree with the reviewer
-Before the full run, the winner's labels MUST also agree with at least 70% of 50 verdicts made by the reviewer on other
-pairs of the trial. Only the winner is compared with them; if it fails, no other judge takes its place.
+### Requirement: The reviewer's verdicts are the final gate
+Before the full run, the chosen judge MUST pass on 50 verdicts made by the reviewer on other pairs of the trial. It passes
+only with at least 70% agreement, AND more agreements than the best constant answer on those rows, AND a Cohen's kappa of
+at least 0.4. An undefined kappa fails.
 
-#### Scenario: The trial winner must also agree with the reviewer
-- **GIVEN** a trial winner and the reviewer's sheet
-- **WHEN** the sheet holds 49 verdicts, then 50 with no agreement, then 50 with 35 agreements
-- **THEN** the score says pending, then exits with an error that says to stop, then says the winner passed both stages
+#### Scenario: The final gate needs all three conditions
+- **GIVEN** results of a judge that meets all three conditions, exactly at the limits, and results that each miss one
+- **WHEN** they are checked
+- **THEN** only the first passes, and a judge that always gives the same answer never does
+
+#### Scenario: A judge that passes the final gate may label
+- **GIVEN** a chosen judge that meets all three conditions
+- **WHEN** the final gate is run
+- **THEN** it reports the three figures, records the counts, and the import accepts that judge
+
+### Requirement: The final gate is used once
+Nothing SHALL be computed on the 50 verdicts before the reviewer has confirmed them. The comparison SHALL be made once and
+for the chosen judge only. If it fails, no other judge may take its place, and the output MUST say to stop and to propose
+training on the human votes of Arena 55k.
+
+#### Scenario: The reviewer's verdicts wait for the reviewer
+- **GIVEN** a chosen judge and a full sheet that the reviewer has not confirmed
+- **WHEN** the trial is scored and the final gate is run without the confirmation
+- **THEN** the sheet is never opened, and the final gate exits with an error
+
+#### Scenario: The final gate is used once and for the chosen judge
+- **GIVEN** a chosen judge that disagrees with the reviewer, and another judge that agrees
+- **WHEN** the final gate is run on 49 verdicts, then on 50, and then again
+- **THEN** the first compares nothing, the second fails without naming the other judge, and the third is refused, as is a new choice
 
 ### Requirement: Only a usable prompt's labels are imported
-The import MUST refuse labels unless their exact judge settings won the recorded trial and passed both stages, and change
-no file.
+The import MUST refuse labels unless their exact judge settings were chosen by the recorded trial and passed the final
+gate, and change no file.
 
 #### Scenario: Labels of a prompt that has not passed are refused
-- **GIVEN** no trial record, or one in which the labels' judge failed a limit, is missing, had another text, did not win, or has too little or pending agreement with the reviewer
+- **GIVEN** no trial record, or one in which the labels' judge is not stable, is missing, had another text, is no candidate, was not chosen, or has failed or not yet met the final gate
 - **WHEN** the labels are imported
 - **THEN** the import exits with an error naming the trust gate and the judge, and writes no labels
+
+### Requirement: The judge model
+The judge SHALL be an open instruct model of at most 14B, run in 4-bit in Colab only, and named with its commit in the
+config. A judge published in 4-bit MUST be loaded as it is; any other is quantised while loading.
+
+#### Scenario: A judge published in 4-bit is loaded as it is
+- **GIVEN** one judge whose own config says it is quantised, and one without
+- **WHEN** each is loaded
+- **THEN** the first is loaded without a quantisation of ours, the second in 4-bit, and both at the pinned commit
+
+#### Scenario: The last attempt changes the model only
+- **GIVEN** the committed config
+- **WHEN** `rubric-14b` and `probabilities-14b` are compared with the 7B judges of the same method
+- **THEN** only the model and its commit differ, so the prompts and the 0.5 margin are the same
+
+#### Scenario: A candidate must be a known judge
+- **GIVEN** a config whose candidates name a judge it does not hold
+- **WHEN** it is loaded
+- **THEN** it is refused with an error naming that judge
 
 ### Requirement: One model on the GPU at a time
 The judge runs on the same free GPU as the answering models. The labelling step SHALL wait until Ollama has unloaded
@@ -330,7 +380,7 @@ Ollama digests, the Ollama version, the judge's revision and the pool's fingerpr
 
 ### Requirement: Validated import
 The import SHALL check the results before storing labels: columns and types, that the queries and fingerprint are the
-pool's, that models and digests match the pool and settings, that each answer and verdict equals its saved response,
+pool's, that models and digests match the pool, and both answering models the settings, that each answer and verdict equals its saved response,
 and that at most 5% of rows are invalid. A failure MUST name the check and change no file. Invalid rows are left out and
 counted.
 

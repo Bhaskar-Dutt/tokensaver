@@ -77,6 +77,7 @@ See proposal.md for the motivation. What shapes the approach:
   normal answer and names what counts (correctness, answering the question, safety) and what does not (length, style,
   politeness). Both judge the same 120 answers, and the one that agrees more with 30 blind verdicts of the reviewer's is
   kept. The config holds both by name, so this needs no code change.
+- *The gate described in the next four points was used for the 7B judges. Decision 11 replaces it.*
 - **A prompt must earn trust before it labels.** It is usable only with at most 25% inconsistent rows and at least 70%
   agreement with the reviewer's 30 verdicts. Both limits were fixed before the 120-row trial. They are constants in
   `src/tokensaver/router/gate.py`, not settings. The usable prompt with the higher agreement labels the pool. If neither
@@ -153,8 +154,47 @@ Agreement with the 30 Claude-reference verdicts, of which 20 say "small is as go
 - With 30 verdicts, 18 and 20 are not reliably different. The finding is that no judge shows skill, not that a constant
   answer is a good judge: its Cohen's kappa is 0.
 
+### 11. One last attempt with a 14B judge
+All rules here were fixed on 2026-12-29, before any run.
+- **Model:** `Qwen/Qwen2.5-14B-Instruct-AWQ`, commit `539535859b135b0244c91f3e59816150c8056698`. It is Qwen's own 4-bit
+  build, Apache-2.0, and downloads without a login. Its tokenizer files are the same as the 7B model's.
+- **Memory (calculated, not yet measured):** a T4 has 15 GiB. The weights take 9.3 GiB. The longest judge prompt of the
+  train and validation rows is about 1,250 tokens, and the cache needs 192 KiB per token, so a batch of 4 adds about 0.9 GiB.
+  Batches go from 8 to 4 prompts, because the 7B runs used several GiB more than such a sum says.
+- **Loading:** transformers needs `gptqmodel` for AWQ. 7.10.0 is the last line that accepts Colab's torch 2.14.1, so the
+  notebook pins it. The package set resolves, but it has not run on a T4 yet.
+  - *Fallback, only if the build cannot be loaded and so before any judgement:* `Qwen/Qwen2.5-14B-Instruct` quantised while
+    loading by bitsandbytes, as for the 7B judge. That is a 27.5 GiB download per session, but a loader that has worked.
+  - *Rejected as first choice:* that fallback (download size, and the reviewer prefers an official 4-bit build), and the
+    GPTQ build (same size, same loader, no advantage).
+- **Same methods.** `rubric-14b` and `probabilities-14b` copy their 7B entries in the config and change only model and
+  commit. A test checks this. The prompts and the 0.5 margin stay. The 120 answers are reused.
+- **The 30 reference verdicts only choose.** They have been used four times, so a pass on them would mean little. The
+  candidate with the higher agreement is chosen, without a minimum; a tie goes to `rubric-14b`. The repeat check stays: a
+  rubric judge that grades fewer than 27 of 30 rows the same twice is broken, and cannot be chosen.
+- **The gate is the reviewer's 50 verdicts,** used once, for the chosen judge only. All three must hold:
+  1. agreement of at least 70% (35 of 50);
+  2. more agreements than the best constant answer on the same 50 rows;
+  3. Cohen's kappa of at least 0.4.
+  - Together they close the hole of decision 10. A constant answer has kappa 0, whatever the share of label 1.
+  - The kappa is compared as an exact fraction. If it is undefined, the gate fails.
+- **Once, and not early.** `make router-judge-trial-score` never opens the 50. `make router-judge-final-gate` refuses without
+  `REVIEWED=yes`, which stands for the reviewer's own confirmation, and refuses again once a result is recorded.
+- **Limit:** with 50 verdicts, a judge measured at 70% truly lies between about 56% and 81% (95%). A pass is a reason to
+  go on, not proof of good labels.
+
+### 12. If the last attempt fails: no more judges
+The change stops. The next proposal trains the router on the human votes of Arena 55k, as RouteLLM does
+([arXiv:2406.18665](https://arxiv.org/abs/2406.18665)): the models are sorted into strong and weak tiers, and a vote between
+the tiers says whether the weak one was good enough. Points that the proposal must settle:
+- The votes are about other models than llama3.2:1b and 3b, so the tiers only stand in for them.
+- Arena holds general questions. No vote covers customer support, two thirds of the replay set.
+- Only Arena rows of the train and validation splits may be used; test and replay rows stay sealed.
+
 ## Risks / Trade-offs
 
+- [The 14B judge does not load or fit on a T4] → The first trial cell shows it before any judgement. See the fallback in
+  decision 11.
 - [Colab gives no GPU, or disconnects] → At most 200 responses are lost, and a later session continues.
 - [Ollama changes what a tag points to] → The digest check stops the run. The fix is a new pull on the Mac and a new pool.
 - [A 7B judge with no shop facts rewards plausible answers] → The disagreement rate and 50 human verdicts are reported before

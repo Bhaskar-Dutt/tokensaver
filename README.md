@@ -538,18 +538,18 @@ large one. These steps make the labels, for free (`add-router-labels`):
    gateway's own model tags; a different digest stops the run. The first run is a trial of 120 rows, which holds the same
    mix of splits and sources as the whole pool. Every judge in `config/router_labelling.yaml` judges the same answers.
 4. **After a disconnect:** run all cells again. Responses are saved to Drive every 200, and only missing ones are made.
-5. **Trust gate, first stage:** copy the trial's `results_<judge>.parquet` files into `data/raw/router/trial/`.
-   `make router-judge-trial-export` writes 30 blind pairs to `evals/datasets/router_judge_trial.csv`; their verdicts were
-   made by Claude. A judge must agree with at least 70% of them ("agreement with a Claude reference") and be stable.
-6. **Trust gate, second stage:** `make router-human-sheet` writes 50 other blind pairs to
-   `evals/datasets/router_human_labels.csv`. The reviewer fills in `your_verdict` (A, B or TIE). The winner of the first
-   stage must agree with at least 70% of them.
-7. **Score:** `make router-judge-trial-score` applies both stages. If no judge passes, stop here. Otherwise set
-   `judge_prompt` in `config/router_labelling.yaml` to the winner, run `make router-pool` again, upload the new pool and
-   start the full run.
+5. **Choose a judge:** copy the trial's `results_<judge>.parquet` files into `data/raw/router/trial/` and run
+   `make router-judge-trial-score`. Of the `candidates` in the config, it chooses the one that agrees most with 30 blind
+   verdicts made by Claude ("agreement with a Claude reference", `evals/datasets/router_judge_trial.csv`). Those verdicts
+   only choose; they do not show that the judge is good.
+6. **Reviewer:** judge the 50 other blind pairs in `evals/datasets/router_human_labels.csv` (`your_verdict`: A, B or TIE).
+7. **Final gate, once:** when the reviewer has confirmed the 50 verdicts, run `make router-judge-final-gate REVIEWED=yes`.
+   The chosen judge must agree with at least 70% of them, agree more often than the best constant answer, and reach a
+   Cohen's kappa of at least 0.4. If it fails, stop: no other judge is tried. If it passes, set `judge_prompt` in the config
+   to it, run `make router-pool` again, upload the new pool and start the full run.
 8. **Mac:** download the Drive folder `labels` (`router_results.parquet` and `parts/`) into `data/raw/router/`, then run
    `make router-import`. It checks everything before it writes anything, and refuses labels from a judge that has not
-   passed both stages. `make router-label-report` then writes `evals/reports/router_labels.md`.
+   passed the final gate. `make router-label-report` then writes `evals/reports/router_labels.md`.
 
 | Judge | How it judges | Label | Stable when |
 |---|---|---|---|
@@ -559,6 +559,10 @@ large one. These steps make the labels, for free (`add-router-labels`):
 
 All four failed with Qwen2.5-7B-Instruct (2026-12-29), and all did worse than always answering "small is as good", which
 agrees with 66.7% (20 of 30) of the Claude reference: `v1` 60.0%, `rubric` 60.0%, `probabilities` 53.3%, `v2` 46.7%.
+
+The last attempt, `rubric-14b` and `probabilities-14b`, uses the same prompts and margin with
+[Qwen2.5-14B-Instruct-AWQ](https://huggingface.co/Qwen/Qwen2.5-14B-Instruct-AWQ), Qwen's own 4-bit build (Apache-2.0). Its
+rules were fixed on 2026-12-29, before any run.
 
 Label 1 means that the small answer is as good as the large one. Colab saves
 only the raw verdicts and the import derives the labels, so a changed rule needs no new Colab run. Test labels are sealed in

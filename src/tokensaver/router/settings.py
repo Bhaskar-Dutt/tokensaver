@@ -26,7 +26,6 @@ class LabelSettings(BaseSettings):
     ollama_base_url: str
     small_model: str = Field(min_length=1)
     large_model: str = Field(min_length=1)
-    judge_model: str = Field(min_length=1)
     max_output_tokens: int = Field(default=256, gt=0)
     embedding_model: str = Field(min_length=1)
     live_data_model: Path = Path("models/live_data/classifier.json")
@@ -45,6 +44,7 @@ class AnswerConfig(_Strict):
 
 
 class JudgeConfig(_Strict):
+    model: str = Field(min_length=1)  # on Hugging Face; `revision` is its commit
     revision: str = Field(pattern=r"^[0-9a-f]{40}$")
     max_tokens: int = Field(gt=0)
     system_prompt: str
@@ -68,6 +68,8 @@ class LabellingConfig(_Strict):
     # Which of `judges` the labels use; the others are there to be compared on the same answers.
     judge_prompt: str
     judges: dict[str, JudgeConfig]
+    # The judges that the trust gate may still choose, in order of preference between equals.
+    candidates: list[str] = Field(min_length=1)
 
     @property
     def judge(self) -> JudgeConfig:
@@ -90,6 +92,10 @@ def load_config(path: Path = DEFAULT_CONFIG) -> LabellingConfig:
         raise LabellingConfigError(
             f"{path}: judge_prompt is {config.judge_prompt!r}, which is not one of "
             f"{', '.join(sorted(config.judges)) or 'the judges listed'}"
+        )
+    if unknown := [c for c in config.candidates if c not in config.judges]:
+        raise LabellingConfigError(
+            f"{path}: candidates names {', '.join(unknown)}, which is not in judges"
         )
     for version, judge in config.judges.items():
         where = f"{path}: judges.{version}"

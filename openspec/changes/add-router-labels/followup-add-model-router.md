@@ -15,6 +15,10 @@ For the proposal that follows once `add-router-labels` is archived. Not part of 
 - Small when P(small is good) >= threshold, else large. The threshold is read from config. Router failure falls back to
   large. Log the route and probability. Report AUC and the curve in `evals/reports/`.
 
+## If no judge passes
+`add-router-labels` tries one last judge (its design decision 11). If that fails, the router is trained on Arena 55k's human
+votes instead (decision 12 there), and the label rule, the training data and the test report above must be decided again.
+
 ## Licence
 - The router is trained on labels made from Llama 3.2 outputs. If the trained router is ever distributed, which includes
   committing it to a public repository, the Llama 3.2 Community License asks for a model name that starts with "Llama".

@@ -38,7 +38,8 @@ guardrails, reliability, evals, observability.
 - Type hints everywhere; ruff + mypy clean; pytest for everything.
 - Never hard-code secrets or model names; read them from settings.
 - Models: SMALL_MODEL=llama3.2:1b and LARGE_MODEL=llama3.2:3b via Ollama (OpenAI-compatible API, `openai` SDK
-  with base_url). Judge: an open 7B instruct model run in Colab, never on the Mac.
+  with base_url). Judge: an open instruct model up to 14B, Colab only, never on the Mac; its name and
+  commit are in `config/router_labelling.yaml`.
 - Providers sit behind one `Provider` interface (chat, stream, count tokens). Ollama is the default
   adapter. A paid adapter (Claude) may exist but stays disabled while MAX_SPEND_USD=0.
 
@@ -103,11 +104,14 @@ guardrails, reliability, evals, observability.
   `evals/datasets/router_judge_trial.csv`. Label 1: the small answer is as good; each judging method's rule is in
   `src/tokensaver/router/judging.py`. Derived at import only. A pair the reviewer has already seen
   with its model names is listed in `shown_pairs` and kept out of both sheets.
-- Judge trust gate: a judge may label only with >= 70% agreement with 30 verdicts by Claude on the 120-row trial (call it
-  "agreement with a Claude reference"), <= 25% inconsistent rows (`verdict`) or >= 90% identical repeat grades (`rubric`),
-  and then >= 70% agreement with the reviewer's 50 verdicts, before the full run. Only the winner meets those 50. NEVER
-  change these limits, tune the margin after a run, or edit `evals/reports/router_judge_gate.json` by hand; only
-  `make router-judge-trial-score` writes it. If no judge passes, stop and report.
+- Judge trust gate: all four 7B judges failed. One last attempt is allowed: the `candidates` in
+  `config/router_labelling.yaml`, on the 120 trial answers. The 30 verdicts by Claude ("agreement with a Claude reference")
+  only choose between the candidates; a `rubric` judge must repeat >= 90% of its grades to be chosen. The gate is the
+  reviewer's 50 verdicts, for the chosen judge only: >= 70% agreement AND more than the best constant answer AND Cohen's
+  kappa >= 0.4. If it fails, add no other judge: stop and propose training on Arena 55k's human votes.
+  NEVER compute anything on the 50, nor run `make router-judge-final-gate REVIEWED=yes`, before the reviewer says in the
+  chat that they have reviewed them; it works once. NEVER change these limits, the prompts or the margin, or edit
+  `evals/reports/router_judge_gate.json` by hand; only the two `make router-judge-*` scoring targets write it.
 - The final replay set (`data/processed/replay_test.parquet`) holds out 3,000 queries (2,000 Bitext, 1,000 Arena);
   `make final-eval` replays its 1,000-query `in_final_replay` subset. It is never used by PR or nightly evals.
 - `data/splits/manifest.parquet` is the record of the splits. Never delete or regenerate it without the reviewer's
@@ -140,7 +144,8 @@ make up | make up-obs | make down | make db-migrate | make run | make test | mak
 make bench-prompt-cache (needs `make run` and the `bench` tenant's key in TOKENSAVER_API_KEY)
 make data-live-vocabulary | make data-live-synthetic (needs Ollama) | make train-live-data | make eval-live-data
 make router-pool (needs Ollama running) | Colab: notebooks/judge_and_label.ipynb | make router-import | make router-label-report
-make router-judge-trial-export | make router-human-sheet | make router-judge-trial-score (the trust gate for judges)
+make router-judge-trial-export | make router-human-sheet | make router-judge-trial-score (chooses a judge)
+make router-judge-final-gate REVIEWED=yes (once, after the reviewer has confirmed the 50 verdicts)
 make data-bitext (download the Bitext dataset at its pinned revision into data/raw/bitext/)
 make data (pinned downloads of all datasets, then prepare, embed and split; SEED ?= 42; peak memory under 2 GiB per step)
 uv run tokensaver okf verify <concept> --by <name> | uv run tokensaver okf unverify <concept> (reviewer only, interactive)
