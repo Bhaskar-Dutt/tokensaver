@@ -96,6 +96,9 @@
   - `test_the_reviewer_s_verdicts_wait_for_the_reviewer`
   - `test_the_final_gate_is_used_once_and_for_the_chosen_judge`
   - `test_a_judge_that_passes_the_final_gate_may_label`
+- [x] 2.18 Fix the setup failure of the first 14B trial (no judgements made): pin the helper packages in the notebook's
+  install cell and check the imports there. Add `test_the_judge_packages_are_checked_before_any_download` and check that
+  it passes.
 - [ ] 2.14 **Reviewer, in Colab:** run both 14B judges on the 120 trial answers. Check that no answer is generated again, and
   note the peak memory. Copy `trial/results_rubric-14b.parquet` and `trial/results_probabilities-14b.parquet` to
   `data/raw/router/trial/`.

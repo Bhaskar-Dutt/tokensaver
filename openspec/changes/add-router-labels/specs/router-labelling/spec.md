@@ -305,12 +305,18 @@ gate, and change no file.
 
 ### Requirement: The judge model
 The judge SHALL be an open instruct model of at most 14B, run in 4-bit in Colab only, and named with its commit in the
-config. A judge published in 4-bit MUST be loaded as it is; any other is quantised while loading.
+config. A judge published in 4-bit MUST be loaded as it is; any other is quantised while loading. The notebook
+MUST check that the packages for loading it work before it downloads a model.
 
 #### Scenario: A judge published in 4-bit is loaded as it is
 - **GIVEN** one judge whose own config says it is quantised, and one without
 - **WHEN** each is loaded
 - **THEN** the first is loaded without a quantisation of ours, the second in 4-bit, and both at the pinned commit
+
+#### Scenario: The judge packages are checked before any download
+- **GIVEN** the notebook
+- **WHEN** its cells are run in order
+- **THEN** the judge's packages are installed at pinned versions and imported before any model is downloaded, and a failed import stops the run
 
 #### Scenario: The last attempt changes the model only
 - **GIVEN** the committed config

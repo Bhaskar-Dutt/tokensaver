@@ -212,6 +212,21 @@ def test_the_notebook_names_no_model() -> None:
         assert name not in text
 
 
+def test_the_judge_packages_are_checked_before_any_download() -> None:
+    text = Path("notebooks/judge_and_label.ipynb").read_text(encoding="utf-8")
+    cells = ["".join(c["source"]) for c in json.loads(text)["cells"]]
+    [at] = [i for i, c in enumerate(cells) if "!pip install" in c]
+    [install] = [line for line in cells[at].splitlines() if "!pip install" in line]
+    for name in ("gptqmodel", "tokenicer", "defuser", "device-smi", "logbar", "numpy"):
+        assert f'"{name}==' in install
+    assert "from gptqmodel" in cells[at]
+    assert "raise RuntimeError" in cells[at]
+    downloads = [
+        i for i, c in enumerate(cells) if "ollama pull" in c or "watched(" in c
+    ]
+    assert at < min(downloads)
+
+
 def test_another_judge_prompt_reuses_the_saved_answers(tmp_path: Path) -> None:
     pool = make_pool(tmp_path / "pool.parquet", pool_rows(4))
     out = tmp_path / "out"

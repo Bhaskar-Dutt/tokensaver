@@ -163,6 +163,10 @@ All rules here were fixed on 2026-12-29, before any run.
   Batches go from 8 to 4 prompts, because the 7B runs used several GiB more than such a sum says.
 - **Loading:** transformers needs `gptqmodel` for AWQ. 7.10.0 is the last line that accepts Colab's torch 2.14.1, so the
   notebook pins it. The package set resolves, but it has not run on a T4 yet.
+  - **First try: a setup failure, with no judgements made (2026-12-29).** The `rubric-14b` trial stopped at import, before
+    any judging: `tokenicer` 0.0.31 no longer has the name `Tokenicer`, and only `gptqmodel` was pinned. The attempt is
+    therefore not used up. The notebook now also pins `tokenicer`, `defuser`, `device-smi`, `logbar` and `numpy`, and checks
+    the imports before the model download. The model, prompts, margin and gate rules did not change.
   - *Fallback, only if the build cannot be loaded and so before any judgement:* `Qwen/Qwen2.5-14B-Instruct` quantised while
     loading by bitsandbytes, as for the 7B judge. That is a 27.5 GiB download per session, but a loader that has worked.
   - *Rejected as first choice:* that fallback (download size, and the reviewer prefers an official 4-bit build), and the
